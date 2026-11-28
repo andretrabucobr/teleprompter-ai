@@ -64,6 +64,35 @@ void main() {
         at: t0.add(const Duration(milliseconds: 2600))), VoiceScrollDecision.ignore);
   });
 
+  test('primeira hipótese com atraso de 22 segundos recebe apenas um destaque', () {
+    final gate = VoiceScrollGate();
+    gate.onSpeechActivity(true, at: t0);
+    gate.onSpeechActivity(false, at: t0.add(const Duration(seconds: 1)));
+    final decision = gate.decide(
+      hasActivityDetector: true,
+      allowFirstLateHighlight: true,
+      at: t0.add(const Duration(seconds: 23)),
+    );
+    expect(decision, VoiceScrollDecision.highlightOnly);
+    gate.onConfirmed(decision);
+    expect(gate.decide(
+      hasActivityDetector: true,
+      allowFirstLateHighlight: true,
+      at: t0.add(const Duration(seconds: 24)),
+    ), VoiceScrollDecision.ignore);
+  });
+
+  test('primeira hipótese além da janela de 30 segundos é descartada', () {
+    final gate = VoiceScrollGate();
+    gate.onSpeechActivity(true, at: t0);
+    gate.onSpeechActivity(false, at: t0.add(const Duration(seconds: 1)));
+    expect(gate.decide(
+      hasActivityDetector: true,
+      allowFirstLateHighlight: true,
+      at: t0.add(const Duration(seconds: 32)),
+    ), VoiceScrollDecision.ignore);
+  });
+
   test('recomeço limpa a autorização de resultados antigos', () {
     final gate = VoiceScrollGate();
     gate.onSpeechActivity(true, at: t0);

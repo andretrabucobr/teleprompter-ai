@@ -50,6 +50,7 @@ class ContextualScriptTracker {
   int _confirmed, _display, _confirmedHighlight, _highlight;
   String? _lastPartial, _lastFinal;
   String? _lastTimedPartial, _lastTimedFinal;
+  static const int _forwardSearchWords = 40;
 
   TrackingUpdate get state => TrackingUpdate(_confirmed, _display, _highlight);
 
@@ -87,6 +88,7 @@ class ContextualScriptTracker {
     }
 
     final key = heard.join(' ');
+    final previousDisplay = _display;
     final previous = _lastTimedPartial;
     if (!isFinal && key == previous) {
       return TimedTrackingUpdate(state, const []);
@@ -116,7 +118,7 @@ class ContextualScriptTracker {
         path = _walkTimed(valid, heard, prefixAnchor, false);
         recoveredPrefix = true;
       } else if (path.isEmpty) {
-        final recovered = _recover(heard, allowRewind, isFinal);
+        final recovered = _recover(heard, allowRewind);
         if (recovered != null) {
           final count = heard.length >= 4 ? 4 : 3;
           final heardStart = heard.length - count;
@@ -136,15 +138,23 @@ class ContextualScriptTracker {
       }
     }
 
-    final target = path.isEmpty ? _confirmed : path.last.index;
-    _display = target;
-    _highlight = target == _confirmed && !recoveredPrefix
+    final matchedTarget = path.isEmpty ? _confirmed : path.last.index;
+    final displayTarget = !allowRewind && matchedTarget < previousDisplay
+        ? previousDisplay
+        : matchedTarget;
+    _display = displayTarget;
+    _highlight = displayTarget == _confirmed && !recoveredPrefix
         ? _confirmedHighlight
-        : target;
+        : displayTarget;
 
     if (isFinal) {
-      _confirmed = target;
-      _confirmedHighlight = _highlight;
+      if (allowRewind) {
+        _confirmed = matchedTarget;
+        _confirmedHighlight = _highlight;
+      } else if (matchedTarget > _confirmed) {
+        _confirmed = matchedTarget;
+        _confirmedHighlight = matchedTarget;
+      }
       _lastTimedFinal = key;
       _lastTimedPartial = null;
     } else {
@@ -153,6 +163,7 @@ class ContextualScriptTracker {
 
     final newMatches = path
         .where((match) => match.heardEndIndex >= commonPrefix)
+        .where((match) => allowRewind || match.index > previousDisplay)
         .toList(growable: false);
     return TimedTrackingUpdate(
       state,
@@ -247,6 +258,7 @@ class ContextualScriptTracker {
     final heard = ScriptMatcher.tokenize(transcript).map((w) => w.normalized).toList();
     if (heard.isEmpty || words.isEmpty) return state;
     final key = heard.join(' ');
+    final previousDisplay = _display;
     if (!isFinal && key == _lastPartial) return state;
     if (isFinal && _lastPartial == null && key == _lastFinal) return state;
     var target = _walk(heard, _confirmed, adjacentOnly);
@@ -260,15 +272,26 @@ class ContextualScriptTracker {
         target = _walk(heard, prefixAnchor, false);
         recoveredPrefix = true;
       } else {
-        final recovered = _recover(heard, allowRewind, isFinal);
+        final recovered = _recover(heard, allowRewind);
         if (recovered != null) target = recovered;
       }
     }
-    _display = target;
-    _highlight = target == _confirmed && !recoveredPrefix ? _confirmedHighlight : target;
+    final matchedTarget = target;
+    final displayTarget = !allowRewind && matchedTarget < previousDisplay
+        ? previousDisplay
+        : matchedTarget;
+    _display = displayTarget;
+    _highlight = displayTarget == _confirmed && !recoveredPrefix
+        ? _confirmedHighlight
+        : displayTarget;
     if (isFinal) {
-      _confirmed = target;
-      _confirmedHighlight = _highlight;
+      if (allowRewind) {
+        _confirmed = matchedTarget;
+        _confirmedHighlight = _highlight;
+      } else if (matchedTarget > _confirmed) {
+        _confirmed = matchedTarget;
+        _confirmedHighlight = matchedTarget;
+      }
       _lastFinal = key;
       _lastPartial = null;
     } else {
@@ -348,14 +371,29 @@ class ContextualScriptTracker {
   /// If a longer prefix disambiguates repetitions, prefer that evidence.
   /// Never skip based on a single isolated word.
   int? _localPrefixAnchor(List<String> heard, {required bool allowRewind}) {
-    if (heard.length < 2) return null;
+    if (heard.isEmpty) return null;
     var bestCount = 1;
     int? best;
     var tied = false;
     final first = allowRewind
         ? (_confirmed - 48).clamp(0, words.length).toInt()
         : _confirmed + 2;
-    final last = (_confirmed + 8).clamp(0, words.length - 1).toInt();
+    final last = (_confirmed + _forwardSearchWords)
+        .clamp(0, words.length - 1)
+        .toInt();
+
+    // Uma palavra longa só ancora sozinha se for única no trecho elegível.
+    // Palavras curtas continuam exigindo contexto para evitar falsos saltos.
+    if (heard.length == 1) {
+      if (heard.single.length < 5) return null;
+      final hits = <int>[];
+      for (var start = first; start < words.length; start++) {
+        if (_match(start, heard, 0) == 1) hits.add(start);
+        if (hits.length > 1) return null;
+      }
+      return hits.length == 1 ? hits.single - 1 : null;
+    }
+
     for (var start = first; start <= last; start++) {
       var offset = 0;
       var count = 0;
@@ -367,9 +405,6 @@ class ContextualScriptTracker {
         at++;
         count++;
       }
-      // Reopening a passage needs stronger evidence than a forward skip.
-      // Three consecutive words at the very beginning can recover a
-      // deliberately restarted script; elsewhere require four.
       final minimum = start <= _confirmed ? (start == 0 ? 3 : 4) : 2;
       if (start == _confirmed + 1 || count < minimum) continue;
       if (count > bestCount) {
@@ -383,12 +418,14 @@ class ContextualScriptTracker {
     return tied ? null : best;
   }
 
-  int? _recover(List<String> heard, bool allowRewind, bool isFinal) {
+  int? _recover(List<String> heard, bool allowRewind) {
     if (heard.length < 3) return null;
     final count = heard.length >= 4 ? 4 : 3;
     final tail = heard.sublist(heard.length - count);
     final lo = (_confirmed - (allowRewind && count == 4 ? 48 : 0)).clamp(0, words.length).toInt();
-    final hi = (_confirmed + (isFinal ? 40 : 8)).clamp(0, words.length - 1).toInt();
+    final hi = (_confirmed + _forwardSearchWords)
+        .clamp(0, words.length - 1)
+        .toInt();
     final hits = <int>[];
     for (var end = lo; end <= hi; end++) {
       if (end - count + 1 < 0) continue;

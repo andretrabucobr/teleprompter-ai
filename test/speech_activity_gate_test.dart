@@ -18,12 +18,14 @@ void main() {
   test('silêncio não dispara reconhecimento de fala', () {
     final gate = SpeechActivityGate();
     gate.addPcm(syntheticPcm(0, 120));
+    expect(gate.isCalibrated, isTrue);
     expect(gate.recentSpeech, isFalse);
     expect(gate.hasNewSpeech, isFalse);
   });
 
   test('fala simulada habilita decodificação e reset não mantém voz velha', () {
     final gate = SpeechActivityGate();
+    gate.addPcm(syntheticPcm(0, 20));
     gate.addPcm(syntheticPcm(.025, 30));
     expect(gate.recentSpeech, isTrue);
     expect(gate.hasNewSpeech, isTrue);
@@ -31,15 +33,43 @@ void main() {
     expect(gate.hasNewSpeech, isFalse);
     gate.reset();
     expect(gate.recentSpeech, isFalse);
+    expect(gate.isCalibrated, isFalse);
   });
 
-  test('fala de volume baixo é detectada sem avançar no silêncio', () {
+  test('fala de volume baixo é detectada depois de calibrar silêncio', () {
     final gate = SpeechActivityGate();
     gate.addPcm(syntheticPcm(0, 60));
-    expect(gate.recentSpeech, isFalse);
+    expect(gate.isCalibrated, isTrue);
     gate.addPcm(syntheticPcm(.0042, 14));
     expect(gate.recentSpeech, isTrue);
     expect(gate.hasNewSpeech, isTrue);
+  });
+
+  test('ruído ambiente contínuo não é confundido com fala', () {
+    final gate = SpeechActivityGate();
+    gate.addPcm(syntheticPcm(.006, 60));
+    expect(gate.isCalibrated, isTrue);
+    expect(gate.currentlySpeaking, isFalse);
+    expect(gate.recentSpeech, isFalse);
+    expect(gate.hasNewSpeech, isFalse);
+  });
+
+  test('fala que começa antes da calibração tem caminho de início rápido', () {
+    final gate = SpeechActivityGate(minimumSpeechFrames: 2);
+    gate.addPcm(syntheticPcm(.025, 2));
+    expect(gate.currentlySpeaking, isTrue);
+    expect(gate.hasRecentSpeechEvidence, isTrue);
+  });
+
+  test('pausa de três segundos encerra fala mesmo com ruído de fundo', () {
+    final gate = SpeechActivityGate(minimumSpeechFrames: 2);
+    gate.addPcm(syntheticPcm(.006, 60));
+    gate.addPcm(syntheticPcm(.025, 30));
+    expect(gate.currentlySpeaking, isTrue);
+    gate.addPcm(syntheticPcm(.006, 150));
+    expect(gate.currentlySpeaking, isFalse);
+    expect(gate.hasRecentSpeechEvidence, isFalse);
+    expect(gate.recentSpeech, isFalse);
   });
 
   test('sinal de fala ao vivo para o avanço antecipado no silêncio', () {
@@ -54,6 +84,7 @@ void main() {
 
   test('voz antiga expira durante pausa longa', () {
     final gate = SpeechActivityGate();
+    gate.addPcm(syntheticPcm(0, 20));
     gate.addPcm(syntheticPcm(.025, 30));
     gate.addPcm(syntheticPcm(0, 140));
     expect(gate.recentSpeech, isFalse);

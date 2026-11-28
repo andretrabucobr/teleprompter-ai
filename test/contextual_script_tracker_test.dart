@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teleprompter_ai/core/asr_word_timing.dart';
 import 'package:teleprompter_ai/core/contextual_script_tracker.dart';
 
 void main() {
@@ -79,6 +80,90 @@ void main() {
     expect(t.accept('Eu quero olhar cada palavra', isFinal: false).highlight, 4);
     expect(t.accept('Eu quero olhar cada palavra com calma', isFinal: true).confirmed, 6);
   });
+  test('palavra longa única recupera o primeiro destaque sem esperar frase', () {
+    final t = ContextualScriptTracker(
+      'Teste de início. Hoje eu vou ler este roteiro do começo ao fim em voz natural',
+    );
+    final first = t.accept('início', isFinal: false, allowRewind: false);
+    expect(first.highlight, 2);
+    expect(first.confirmed, -1);
+    expect(t.accept('início', isFinal: true, allowRewind: false).confirmed, 2);
+    expect(t.accept('Hoje', isFinal: false, allowRewind: false).highlight, 3);
+  });
+
+  test('busca contextual encontra trecho mais de oito palavras após a âncora', () {
+    final script = [
+      'abertura',
+      ...List.generate(200, (i) => 'termo${i.toString().padLeft(3, "0")}'),
+    ].join(' ');
+    final t = ContextualScriptTracker(script, anchor: 127);
+    final update = t.accept(
+      'termo140 termo141 termo142 termo143',
+      isFinal: false,
+      allowRewind: false,
+    );
+    expect(update.highlight, 144);
+  });
+
+  test('cursor automático não regride em revisão parcial de frase repetida', () {
+    const script =
+        'A ideia é simples mas precisa funcionar de forma precisa. '
+        'A ideia é simples mas precisa funcionar de forma precisa.';
+    final t = ContextualScriptTracker(script, anchor: 9, highlight: 9);
+    final first = t.accept('A ideia é simples', isFinal: false, allowRewind: false);
+    expect(first.highlight, 13);
+    final revised = t.accept('ideia é simples', isFinal: false, allowRewind: false);
+    expect(revised.highlight, 13);
+    final extended = t.accept(
+      'A ideia é simples mas precisa funcionar',
+      isFinal: false,
+      allowRewind: false,
+    );
+    expect(extended.highlight, 16);
+  });
+
+  test('alinhamento temporizado só devolve palavras novas após revisão', () {
+    const script =
+        'A ideia é simples mas precisa funcionar de forma precisa. '
+        'A ideia é simples mas precisa funcionar de forma precisa.';
+    final t = ContextualScriptTracker(script, anchor: 9, highlight: 9);
+    final first = t.acceptTimedWords([
+      const AsrWordTiming(text: 'A', startSeconds: 0, endSeconds: .1, tokenCount: 1),
+      const AsrWordTiming(text: 'ideia', startSeconds: .1, endSeconds: .3, tokenCount: 1),
+      const AsrWordTiming(text: 'é', startSeconds: .3, endSeconds: .4, tokenCount: 1),
+      const AsrWordTiming(text: 'simples', startSeconds: .4, endSeconds: .7, tokenCount: 1),
+    ], isFinal: false, allowRewind: false);
+    expect(first.state.highlight, 13);
+    expect(first.matches.map((match) => match.index), [10, 11, 12, 13]);
+
+    final revised = t.acceptTimedWords([
+      const AsrWordTiming(text: 'ideia', startSeconds: .1, endSeconds: .3, tokenCount: 1),
+      const AsrWordTiming(text: 'é', startSeconds: .3, endSeconds: .4, tokenCount: 1),
+      const AsrWordTiming(text: 'simples', startSeconds: .4, endSeconds: .7, tokenCount: 1),
+    ], isFinal: false, allowRewind: false);
+    expect(revised.state.highlight, 13);
+    expect(revised.revised, isTrue);
+    expect(revised.matches, isEmpty);
+  });
+
+  test('palavra única temporizada preserva posição e tempo', () {
+    final t = ContextualScriptTracker(
+      'Teste de início. Hoje eu vou ler este roteiro do começo ao fim',
+    );
+    final first = t.acceptTimedWords([
+      const AsrWordTiming(
+        text: 'início',
+        startSeconds: 0,
+        endSeconds: .42,
+        tokenCount: 2,
+      ),
+    ], isFinal: false, allowRewind: false);
+    expect(first.state.highlight, 2);
+    expect(first.matches.map((match) => match.index), [2]);
+    expect(first.matches.single.startSeconds, 0);
+    expect(first.matches.single.endSeconds, .42);
+  });
+
   test('sem avanço por palavra fora de contexto', () {
     final t = ContextualScriptTracker('a casa fica bonita');
     expect(t.accept('bonita', isFinal: false).highlight, -1);

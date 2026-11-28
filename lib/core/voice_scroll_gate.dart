@@ -8,9 +8,11 @@ enum VoiceScrollDecision { ignore, advance, highlightOnly }
 class VoiceScrollGate {
   VoiceScrollGate({
     this.trailingHighlightWindow = const Duration(milliseconds: 900),
+    this.initialHighlightWindow = const Duration(seconds: 30),
   });
 
   final Duration trailingHighlightWindow;
+  final Duration initialHighlightWindow;
   bool _speaking = false;
   DateTime? _lastStoppedAt;
   bool _hasSpoken = false;
@@ -52,12 +54,13 @@ class VoiceScrollGate {
       return VoiceScrollDecision.ignore;
     }
     final delay = (at ?? DateTime.now()).difference(_lastStoppedAt!);
-    if (!delay.isNegative && allowFirstLateHighlight &&
-        delay <= const Duration(seconds: 3)) {
-      // Apenas a primeira coincidência adjacente já falada; sem rolagem.
+    if (delay.isNegative) return VoiceScrollDecision.ignore;
+    if (allowFirstLateHighlight && delay <= initialHighlightWindow) {
+      // A primeira hipótese pode demorar dezenas de segundos no dispositivo.
+      // Aceita apenas um destaque contextual; a tela continua congelada.
       return VoiceScrollDecision.highlightOnly;
     }
-    if (delay.isNegative || delay > trailingHighlightWindow) {
+    if (delay > trailingHighlightWindow) {
       return VoiceScrollDecision.ignore;
     }
     // One late result may correct the highlighted last word, WITHOUT

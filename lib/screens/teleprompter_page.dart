@@ -136,9 +136,11 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   bool _timedReplayScheduled = false;
   String _firstRawHypothesis = '';
   String _firstMatchedWord = '';
+  String _firstHighlightedWord = '';
   final Stopwatch _voiceSessionClock = Stopwatch();
   int? _firstRawMs;
   int? _firstMatchMs;
+  int? _firstHighlightMs;
   int? _firstVoiceMs;
   String? _cameraError;
   String? _latestVideo;
@@ -428,14 +430,20 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     if (_firstRawHypothesis.isEmpty) {
       _firstRawHypothesis = heard.length > 100 ? heard.substring(0, 100) : heard;
       _firstRawMs = _voiceSessionClock.elapsedMilliseconds;
+      voiceTrace.add('first_hypothesis_received', {
+        'session_ms': _firstRawMs,
+        'after_speech_ms': _firstVoiceMs == null ? null : _firstRawMs! - _firstVoiceMs!,
+        'audio_end_ms': _currentAudioEndMs, 'text': _firstRawHypothesis, 'final': isFinal,
+      });
     }
     final streaming = _capture.streamingVoice;
     final initialEvidence = streaming &&
         _capture.streamingHasRecentSpeechEvidence && !_voiceScrollGate.isSpeaking;
+    final allowFirstLateHighlight = streaming && _firstMatchedWord.isEmpty;
     final decision = _voiceScrollGate.decide(
       hasActivityDetector: !_speech.running,
       initialSpeechEvidence: initialEvidence,
-      allowFirstLateHighlight: streaming && _firstMatchedWord.isEmpty,
+      allowFirstLateHighlight: allowFirstLateHighlight,
     );
     if (voiceTrace.enabled) voiceTrace.add('gate', {'decision': decision.name, 'speaking': _voiceScrollGate.isSpeaking, 'recent_pcm': initialEvidence, 'confirmed': _activeIndex, 'focus': _focusIndex, 'highlight': _highlightIndex});
     if (decision == VoiceScrollDecision.ignore) {
@@ -459,17 +467,17 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     }
 
     final alignmentStart = Timeline.now;
+    final previousHighlight = _highlightIndex;
     final timedWords = _currentTimedWords;
+    // A primeira hipótese pode chegar depois do VAD já ter parado. Nesse caso
+    // aceitamos uma âncora contextual, mas continuamos sem rolar a tela.
+    final adjacentOnly = decision == VoiceScrollDecision.highlightOnly && !allowFirstLateHighlight;
     final timedUpdate = timedWords == null ? null : _tracker.acceptTimedWords(
-      timedWords,
-      isFinal: isFinal,
-      adjacentOnly: decision == VoiceScrollDecision.highlightOnly,
-      allowRewind: streaming && decision == VoiceScrollDecision.advance,
+      timedWords, isFinal: isFinal, adjacentOnly: adjacentOnly, allowRewind: false,
     );
     final timedMatches = timedUpdate?.matches ?? const <TimedScriptWordMatch>[];
     final fullUpdate = timedUpdate?.state ?? _tracker.accept(heard, isFinal: isFinal,
-      adjacentOnly: decision == VoiceScrollDecision.highlightOnly,
-      allowRewind: streaming && decision == VoiceScrollDecision.advance);
+      adjacentOnly: adjacentOnly, allowRewind: false);
     // Quando o decoder entrega várias palavras de uma vez, percorre os destaques
     // na ordem temporal original, um por frame, em vez de saltar para a cauda.
     final replayMatches = timedMatches.length > 1
@@ -479,6 +487,18 @@ class _TeleprompterPageState extends State<TeleprompterPage>
         ? fullUpdate
         : TrackingUpdate(fullUpdate.confirmed, replayMatches.first.index, replayMatches.first.index);
     final changed = update.highlight != _highlightIndex;
+    final firstMatchIndex = timedMatches.isNotEmpty ? timedMatches.first.index
+        : (fullUpdate.highlight != previousHighlight ? fullUpdate.highlight : -1);
+    if (_firstMatchedWord.isEmpty && firstMatchIndex >= 0 && firstMatchIndex < _matcher.words.length) {
+      _firstMatchedWord = _matcher.words[firstMatchIndex].text;
+      _firstMatchMs = _voiceSessionClock.elapsedMilliseconds;
+      voiceTrace.add('first_script_match', {
+        'session_ms': _firstMatchMs,
+        'after_speech_ms': _firstVoiceMs == null ? null : _firstMatchMs! - _firstVoiceMs!,
+        'index': firstMatchIndex, 'word': _firstMatchedWord,
+        'audio_end_ms': _currentAudioEndMs, 'timed': timedWords != null,
+      });
+    }
     if (voiceTrace.enabled) voiceTrace.add('alignment', {
       'duration_us': Timeline.now - alignmentStart,
       'confirmed': update.confirmed, 'display': update.display,
@@ -510,9 +530,14 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       _focusIndex = (update.display + 1).clamp(0, _matcher.words.length - 1).toInt();
       _highlightIndex = update.highlight;
       if (voiceTrace.enabled) voiceTrace.add('highlight_requested', {'index': update.highlight});
-      if (_firstMatchedWord.isEmpty && _highlightIndex >= 0) {
-        _firstMatchedWord = _matcher.words[_highlightIndex].text;
-        _firstMatchMs = _voiceSessionClock.elapsedMilliseconds;
+      if (_firstHighlightMs == null && update.highlight >= 0) {
+        _firstHighlightMs = _voiceSessionClock.elapsedMilliseconds;
+        _firstHighlightedWord = _matcher.words[update.highlight].text;
+        voiceTrace.add('first_highlight', {
+          'session_ms': _firstHighlightMs,
+          'after_speech_ms': _firstVoiceMs == null ? null : _firstHighlightMs! - _firstVoiceMs!,
+          'index': update.highlight, 'word': _firstHighlightedWord,
+        });
       }
     }
     // O cursor já solicitou repaint diretamente; não reconstrua a câmera
@@ -597,7 +622,10 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   void _onSpeechActivity(bool active) {
     if (!mounted || _scrollMode != ScrollMode.voice) return;
     if (!_playing && !_playPending) return;
-    if (active) _firstVoiceMs ??= _voiceSessionClock.elapsedMilliseconds;
+    if (active && _firstVoiceMs == null) {
+      _firstVoiceMs = _voiceSessionClock.elapsedMilliseconds;
+      voiceTrace.add('first_speech_detected', {'session_ms': _firstVoiceMs});
+    }
     voiceTrace.add('speech_activity', {'speaking': active});
     _voiceScrollGate.onSpeechActivity(active);
     if (!_playing) {
@@ -759,8 +787,10 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _nativeUnavailableThisSession = false;
     _firstRawHypothesis = '';
     _firstMatchedWord = '';
+    _firstHighlightedWord = '';
     _firstRawMs = null;
     _firstMatchMs = null;
+    _firstHighlightMs = null;
     _firstVoiceMs = null;
     _voiceSessionClock..reset()..start();
     if (voiceTrace.enabled) voiceTrace.add('play', {'script': _script.text, 'focus': _focusIndex, 'anchor': _activeIndex, 'highlight': _highlightIndex, 'camera': _mode == PrompterMode.camera, 'font_size': _fontSize});
@@ -829,6 +859,16 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _timedReplayGeneration++;
     _timedReplayQueue.clear();
     _timedReplayScheduled = false;
+    int? afterSpeech(int? value) => value == null || _firstVoiceMs == null ? null : value - _firstVoiceMs!;
+    voiceTrace.add('voice_latency_summary', {
+      'speech_onset_session_ms': _firstVoiceMs,
+      'first_hypothesis_session_ms': _firstRawMs,
+      'first_match_session_ms': _firstMatchMs,
+      'first_highlight_session_ms': _firstHighlightMs,
+      'hypothesis_after_speech_ms': afterSpeech(_firstRawMs),
+      'match_after_speech_ms': afterSpeech(_firstMatchMs),
+      'highlight_after_speech_ms': afterSpeech(_firstHighlightMs),
+    });
     voiceTrace.add('pause', {'metrics': _capture.voiceMetrics});
     // Não solta o microfone enquanto a inicialização do vídeo está em curso.
     if (_recordingBusy && !_recording) return;
@@ -1434,10 +1474,11 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     String relative(int? at) {
       final onset = _firstVoiceMs;
       if (at == null) return 'aguardando';
-      if (onset == null || at < onset) return '$at ms desde Iniciar';
+      if (onset == null) return '$at ms desde Iniciar';
+      if (at < onset) return '${onset - at} ms antes do VAD';
       return '${at - onset} ms após voz';
     }
-    return '$engine\n1ª hipótese: ${relative(_firstRawMs)} · $_firstRawHypothesis\n1º destaque: ${relative(_firstMatchMs)} · $_firstMatchedWord\n${_capture.voiceMetrics}';
+    return '$engine\n1ª hipótese: ${relative(_firstRawMs)} · $_firstRawHypothesis\n1º match: ${relative(_firstMatchMs)} · $_firstMatchedWord\n1º destaque: ${relative(_firstHighlightMs)} · $_firstHighlightedWord\n${_capture.voiceMetrics}';
   }
 
   Widget _readerControls() => Padding(

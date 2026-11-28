@@ -1,5 +1,15 @@
 # Oitosete FlowText — v0.10.0 (Beta 2 — Smart Seek e Remote Studio)
 
+## Build 36 — VAD adaptativo e alinhamento estável
+
+- Calibração adaptativa do ruído ambiente, início rápido para voz clara e histerese com pausa de 300 ms.
+- Primeira âncora por palavra longa globalmente única ou por sequência contextual, com busca de até 40 palavras.
+- Cursor automático monotônico: revisões parciais não fazem a leitura voltar; busca manual continua redefinindo a âncora.
+- Primeira hipótese, primeiro match e primeiro destaque passam a ter tempos e eventos separados no diagnóstico.
+- Mantém Nemotron `streaming_320`; modelo, tamanho do chunk e fluxo de gravação não foram trocados.
+
+Consulte `docs/BETA_2_BUILD_36.md` para critérios e limitações da validação.
+
 Projeto **completo** para Android e iOS. Este pacote incorpora a v0.9.2 consolidada, o ícone com 25% mais margem da atualização posterior e uma compilação Android otimizada.
 
 ## Novidades da Beta 2

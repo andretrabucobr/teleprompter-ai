@@ -170,6 +170,7 @@ class StreamingAsrWorker implements AsrWorker {
   int _processedBytes = 0;
   int _processingMicros = 0;
   int? _firstPartialDelay;
+  int? _firstHypothesisMs;
   int _startupMs = 0;
   int _warmupMs = 0;
   int? _firstDecodeMs;
@@ -178,10 +179,14 @@ class StreamingAsrWorker implements AsrWorker {
   String get metrics {
     final rtf = _processedBytes == 0 ? 'aguardando' : (_processingMicros / (_processedBytes * 31.25)).toStringAsFixed(2);
     final first = _firstPartialDelay == null ? 'aguardando' : '$_firstPartialDelay ms';
-    return 'CPU: $_threads threads · RTF: $rtf\nCarga: $_startupMs ms (aquecimento: $_warmupMs ms)\nPrimeira inferência real: ${_firstDecodeMs ?? 0} ms · 1ª hipótese após voz: $first\nFila: ${(_queuedBytes / 32).round()} ms · pico: ${(_peakQueuedBytes / 32).round()} ms · descartes: $_droppedFrames';
+    final hypothesis = _firstHypothesisMs == null ? 'aguardando' : '$_firstHypothesisMs ms desde pronto';
+    final calibration = _gate.isCalibrated ? 'calibrado' : 'calibrando';
+    final vad = 'VAD: $calibration · ruído RMS ${_gate.noiseFloorRms.toStringAsFixed(4)} · limiar ${_gate.thresholdRms.toStringAsFixed(4)} · ${_gate.currentlySpeaking ? 'fala' : 'silêncio'}';
+    return 'CPU: $_threads threads · RTF: $rtf\nCarga: $_startupMs ms (aquecimento: $_warmupMs ms)\n1ª hipótese ASR: $hypothesis · após VAD: $first\n$vad\nFila: ${(_queuedBytes / 32).round()} ms · pico: ${(_peakQueuedBytes / 32).round()} ms · descartes: $_droppedFrames';
   }
   final Stopwatch _clock = Stopwatch();
   int? _speechOnsetMs;
+  bool _firstHypothesisReported = false;
   bool _firstPartialReported = false;
 
   @override
@@ -235,6 +240,31 @@ class StreamingAsrWorker implements AsrWorker {
                 'worker_emitted_us': event['emittedUs'], 'pending_ms': _queuedBytes / 32,
               });
               final isFinal = event['final'] == true;
+              final resultMs = _clock.elapsedMilliseconds;
+              if (!_firstHypothesisReported) {
+                _firstHypothesisReported = true;
+                _firstHypothesisMs = resultMs;
+                voiceTrace.add('first_asr_hypothesis', {
+                  'worker_elapsed_ms': resultMs,
+                  'speech_onset_worker_ms': _speechOnsetMs,
+                  'relative_to_vad_ms': _speechOnsetMs == null ? null : resultMs - _speechOnsetMs!,
+                  'audio_end_ms': event['audioEndMs'],
+                  'frame': event['frame'],
+                  'text': value,
+                  'final': isFinal,
+                });
+              }
+              if (!_firstPartialReported && _speechOnsetMs != null) {
+                _firstPartialReported = true;
+                final elapsed = resultMs - _speechOnsetMs!;
+                _firstPartialDelay = elapsed;
+                voiceTrace.add('first_hypothesis_after_vad', {
+                  'after_speech_ms': elapsed, 'worker_elapsed_ms': resultMs,
+                  'audio_end_ms': event['audioEndMs'], 'frame': event['frame'],
+                  'text': value, 'final': isFinal,
+                });
+                onStatus('Streaming · primeira hipótese: ${elapsed} ms após início detectado');
+              }
               final tokenValues = (event['tokens'] as List?)?.cast<String>() ?? const <String>[];
               final timeValues = (event['timestamps'] as List?)?.map((value) => (value as num).toDouble()).toList() ?? const <double>[];
               final timedWords = SentencePieceWordDecoder.decode(tokenValues, timeValues);
@@ -285,16 +315,43 @@ class StreamingAsrWorker implements AsrWorker {
   @override
   void addPcm(Uint8List pcm) {
     if (!_running || !_following || pcm.isEmpty || _commands == null) return;
+    final wasCalibrated = _gate.isCalibrated;
     _gate.addPcm(pcm);
     _captureBytes += pcm.lengthInBytes;
+    if (!wasCalibrated && _gate.isCalibrated) {
+      voiceTrace.add('vad_calibrated', {
+        'worker_elapsed_ms': _clock.elapsedMilliseconds,
+        'audio_end_ms': _captureBytes / 32,
+        'noise_floor_rms': _gate.noiseFloorRms,
+        'onset_threshold_rms': _gate.onsetThresholdRms,
+        'release_threshold_rms': _gate.releaseThresholdRms,
+      });
+    }
     if (voiceTrace.enabled) voiceTrace.add('pcm_received', {
       'epoch': _epoch, 'bytes': pcm.lengthInBytes, 'audio_end_ms': _captureBytes / 32,
       'speech': _gate.currentlySpeaking, 'pending_ms': _queuedBytes / 32,
+      'rms': _gate.lastRms, 'noise_floor_rms': _gate.noiseFloorRms,
+      'threshold_rms': _gate.thresholdRms, 'vad_calibrated': _gate.isCalibrated,
+      'speech_run_frames': _gate.consecutiveSpeechFrames,
+      'silence_run_frames': _gate.consecutiveSilenceFrames,
     });
     final speaking = _gate.currentlySpeaking;
     if (_speaking != speaking) {
       _speaking = speaking;
-      if (speaking && _speechOnsetMs == null) _speechOnsetMs = _clock.elapsedMilliseconds;
+      if (speaking && _speechOnsetMs == null) {
+        _speechOnsetMs = _clock.elapsedMilliseconds;
+        voiceTrace.add('speech_onset', {
+          'worker_elapsed_ms': _speechOnsetMs, 'audio_end_ms': _captureBytes / 32,
+          'rms': _gate.lastRms, 'noise_floor_rms': _gate.noiseFloorRms,
+          'threshold_rms': _gate.thresholdRms,
+        });
+      }
+      voiceTrace.add('speech_activity_gate', {
+        'speaking': speaking, 'worker_elapsed_ms': _clock.elapsedMilliseconds,
+        'audio_end_ms': _captureBytes / 32, 'rms': _gate.lastRms,
+        'noise_floor_rms': _gate.noiseFloorRms, 'threshold_rms': _gate.thresholdRms,
+        'vad_calibrated': _gate.isCalibrated,
+      });
       onSpeechActivity?.call(speaking);
     }
     // O ASR recebe também o silêncio: necessário para detectar fim de frase.
@@ -355,8 +412,10 @@ class StreamingAsrWorker implements AsrWorker {
     _processedBytes = 0;
     _processingMicros = 0;
     _firstPartialDelay = null;
+    _firstHypothesisMs = null;
     _firstDecodeMs = null;
     _speechOnsetMs = null;
+    _firstHypothesisReported = false;
     _firstPartialReported = false;
     if (_speaking) {
       _speaking = false;

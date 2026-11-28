@@ -382,16 +382,20 @@ class ContextualScriptTracker {
         .clamp(0, words.length - 1)
         .toInt();
 
-    // Uma palavra longa só ancora sozinha se for única no trecho elegível.
-    // Palavras curtas continuam exigindo contexto para evitar falsos saltos.
+    // Recuperação isolada apenas na abertura: no máximo duas palavras
+    // omitidas, coincidência exata e única no roteiro inteiro.
+    // Depois da abertura, saltos exigem contexto de várias palavras.
     if (heard.length == 1) {
-      if (heard.single.length < 5) return null;
-      final hits = <int>[];
-      for (var start = first; start < words.length; start++) {
-        if (_match(start, heard, 0) == 1) hits.add(start);
-        if (hits.length > 1) return null;
+      if (_confirmed != -1 || _display > 2 || heard.single.length < 5) {
+        return null;
       }
-      return hits.length == 1 ? hits.single - 1 : null;
+      int? hit;
+      for (var start = 0; start < words.length; start++) {
+        if (_match(start, heard, 0) != 1) continue;
+        if (hit != null) return null;
+        hit = start;
+      }
+      return hit != null && hit <= 2 ? hit - 1 : null;
     }
 
     for (var start = first; start <= last; start++) {

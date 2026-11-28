@@ -167,5 +167,27 @@ void main() {
   test('sem avanço por palavra fora de contexto', () {
     final t = ContextualScriptTracker('a casa fica bonita');
     expect(t.accept('bonita', isFinal: false).highlight, -1);
+    expect(t.accept('bonita', isFinal: true).confirmed, -1);
+  });
+
+  test('palavra distante isolada não ancora no fluxo sem retorno', () {
+    final t = ContextualScriptTracker('a casa fica bonita');
+    expect(t.accept('bonita', isFinal: false, allowRewind: false).highlight, -1);
+    final result = t.acceptTimedWords([
+      const AsrWordTiming(text: 'bonita', startSeconds: 0, endSeconds: .2, tokenCount: 1),
+    ], isFinal: false, allowRewind: false);
+    expect(result.state.highlight, -1);
+    expect(result.matches, isEmpty);
+  });
+
+  test('palavra da abertura repetida não permite salto isolado', () {
+    final t = ContextualScriptTracker('Teste de início hoje temos outro início');
+    expect(t.accept('início', isFinal: false, allowRewind: false).highlight, -1);
+  });
+
+  test('depois da abertura salto isolado exige contexto', () {
+    final t = ContextualScriptTracker('Hoje vamos apresentar um projeto importante', anchor: 1, highlight: 1);
+    expect(t.accept('projeto', isFinal: false, allowRewind: false).highlight, 1);
+    expect(t.accept('projeto importante', isFinal: false, allowRewind: false).highlight, 5);
   });
 }

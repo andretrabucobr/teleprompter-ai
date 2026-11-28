@@ -3,7 +3,7 @@
 ## Build 36 — VAD adaptativo e alinhamento estável
 
 - Calibração adaptativa do ruído ambiente, início rápido para voz clara e histerese com pausa de 300 ms.
-- Primeira âncora por palavra longa globalmente única ou por sequência contextual, com busca de até 40 palavras.
+- Primeira âncora por palavra longa única somente nos três primeiros termos do roteiro; saltos posteriores exigem contexto, com busca de até 40 palavras.
 - Cursor automático monotônico: revisões parciais não fazem a leitura voltar; busca manual continua redefinindo a âncora.
 - Primeira hipótese, primeiro match e primeiro destaque passam a ter tempos e eventos separados no diagnóstico.
 - Mantém Nemotron `streaming_320`; modelo, tamanho do chunk e fluxo de gravação não foram trocados.

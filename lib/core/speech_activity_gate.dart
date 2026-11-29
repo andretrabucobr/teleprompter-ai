@@ -30,6 +30,7 @@ class SpeechActivityGate {
 
   final List<int> _history = List<int>.filled(historyFrames, 0);
   final List<double> _calibration = <double>[];
+  final List<double> _ambientWindow = <double>[];
   int _historyCursor = 0;
   int _speechFrames = 0;
   int _newSpeechFrames = 0;
@@ -94,6 +95,7 @@ class SpeechActivityGate {
   void _recordFrame(double rms) {
     _lastRms = rms;
     _frameCount++;
+    _observeAmbient(rms);
 
     if (!_calibrated) {
       if (_active) {
@@ -115,8 +117,11 @@ class SpeechActivityGate {
       // Só calibra com quadros que não dispararam a via de fala rápida.
       // Se a pessoa começar falando alto, a calibração continua após a pausa.
       if (!_active && _calibration.length >= calibrationFrames) {
-        _noiseFloor = _percentile(_calibration, .20)
-            .clamp(.0001, .010)
+        final nonzero = _calibration.where((value) => value >= .0002).toList();
+        // Os primeiros quadros PCM podem ser zeros de inicialização.
+        final baseline = nonzero.length >= 6 ? nonzero : _calibration;
+        _noiseFloor = _percentile(baseline, .35)
+            .clamp(.0001, .035)
             .toDouble();
         _calibration.clear();
         _calibrated = true;
@@ -189,9 +194,36 @@ class SpeechActivityGate {
     _pushHistory(1);
   }
 
+  // Uma calibração inicial errada não pode manter o VAD ativo para sempre.
+  // Só eleva o piso com evidência persistente de energia relativamente
+  // estável; picos e voz modulada não são usados como ruído de fundo.
+  void _observeAmbient(double rms) {
+    if (rms < .0002) {
+      if (_ambientWindow.isNotEmpty) _ambientWindow.clear();
+      return;
+    }
+    _ambientWindow.add(rms);
+    if (_ambientWindow.length > 75) _ambientWindow.removeAt(0);
+    if (_ambientWindow.length < 60 || _frameCount % 5 != 0) return;
+    final sorted = List<double>.of(_ambientWindow)..sort();
+    final low = sorted[(sorted.length * .20).floor()];
+    final middle = sorted[(sorted.length * .50).floor()];
+    final high = sorted[(sorted.length * .80).floor()];
+    if (middle > low * 1.55 || high > low * 2.1) return;
+    final estimate = low.clamp(.0001, .035).toDouble();
+    if (estimate > _noiseFloor * 1.15) {
+      _noiseFloor = (_noiseFloor * .65 + estimate * .35).clamp(.0001, .035).toDouble();
+      if (!_calibrated) {
+        _calibrated = true;
+        _calibration.clear();
+      }
+    }
+  }
+
   void _updateNoiseFloor(double rms) {
+    if (rms < .0002 && _noiseFloor > .001) return;
     _noiseFloor =
-        (_noiseFloor * .94 + rms * .06).clamp(.0001, .010).toDouble();
+        (_noiseFloor * .94 + rms * .06).clamp(.0001, .035).toDouble();
   }
 
   void _pushHistory(int flag) {
@@ -212,6 +244,7 @@ class SpeechActivityGate {
   void reset() {
     _history.fillRange(0, _history.length, 0);
     _calibration.clear();
+    _ambientWindow.clear();
     _historyCursor = 0;
     _speechFrames = 0;
     _newSpeechFrames = 0;

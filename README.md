@@ -59,3 +59,7 @@ Leia `COMO_ATUALIZAR_GITHUB.md`. Não misture arquivos de versões anteriores. O
 ## Estado da validação
 
 A validação desta versão requer `flutter analyze`, `flutter test` e teste em dispositivos. **Flutter, Android SDK e Xcode não estavam disponíveis no ambiente de edição**; não houve compilação nem teste de hardware da v0.10.0. Os tamanhos finais devem ser obtidos no relatório do GitHub Actions.
+
+## Build 37 — rolagem suave por voz
+
+Veja [notas e limites](docs/BETA_2_BUILD_37.md). Nemotron 320 ms; destaque imediato, interpolação visual até a linha reconhecida, VAD adaptativo revisado e exportações 37.

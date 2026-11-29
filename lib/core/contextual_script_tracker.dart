@@ -138,6 +138,31 @@ class ContextualScriptTracker {
       }
     }
 
+    // Um prefixo correto não deve bloquear uma cauda inequívoca quando
+    // o ASR omite várias palavras. Exige uma âncora exata de 3/4 palavras.
+    if (!adjacentOnly && !allowRewind && path.isNotEmpty &&
+        path.last.heardEndIndex < heard.length - 1) {
+      final recovered = _recover(heard, false);
+      if (recovered != null && recovered > path.last.index) {
+        final count = heard.length >= 4 ? 4 : 3;
+        final heardStart = heard.length - count;
+        final scriptStart = recovered - count + 1;
+        final last = path.last;
+        for (var i = 0; i < count; i++) {
+          if (scriptStart + i <= last.index || heardStart + i <= last.heardEndIndex) continue;
+          final source = valid[heardStart + i];
+          path.add(TimedScriptWordMatch(
+            index: scriptStart + i,
+            startSeconds: source.startSeconds,
+            endSeconds: source.endSeconds,
+            recognizedText: source.text,
+            heardStartIndex: heardStart + i,
+            heardEndIndex: heardStart + i,
+          ));
+        }
+      }
+    }
+
     final matchedTarget = path.isEmpty ? _confirmed : path.last.index;
     final displayTarget = !allowRewind && matchedTarget < previousDisplay
         ? previousDisplay
@@ -162,8 +187,7 @@ class ContextualScriptTracker {
     }
 
     final newMatches = path
-        .where((match) => match.heardEndIndex >= commonPrefix)
-        .where((match) => allowRewind || match.index > previousDisplay)
+        .where((match) => allowRewind ? match.heardEndIndex >= commonPrefix : match.index > previousDisplay)
         .toList(growable: false);
     return TimedTrackingUpdate(
       state,

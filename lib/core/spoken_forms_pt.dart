@@ -2,10 +2,18 @@ import 'script_matcher.dart';
 
 List<List<String>> spokenForms(ScriptWord word) {
   final forms = <List<String>>[[word.normalized]];
-  final n = int.tryParse(word.text);
-  if (n != null && n >= 0 && n <= 99) forms.add(numberPt(n).split(' '));
+  final n = int.tryParse(word.normalized);
+  if (n != null && n >= 0 && n <= 99) {
+    final base = numberPt(n).split(' ');
+    forms.add(base);
+    if (n % 10 == 1 && (n == 1 || n >= 20)) forms.add([...base.take(base.length - 1), 'uma']);
+    if (n % 10 == 2 && (n == 2 || n >= 20)) forms.add([...base.take(base.length - 1), 'duas']);
+    if (n == 16) forms.add(['dezasseis']);
+    if (n == 17) forms.add(['dezassete']);
+    if (n == 14) forms.add(['catorze']);
+  }
   const names = {'A':'a','B':'be','C':'ce','D':'de','E':'e','F':'efe','G':'ge','H':'aga','I':'i','J':'jota','K':'ca','L':'ele','M':'eme','N':'ene','O':'o','P':'pe','Q':'que','R':'erre','S':'esse','T':'te','U':'u','V':'ve','W':'dabliu','X':'xis','Y':'ipsilon','Z':'ze'};
-  const acronyms = {'CPF','CNPJ','RG','CEP','INSS','SUS','MEI','NR','EPI','IA','TI','FGTS','PDF','CRM','CLT','ABNT'};
+  const acronyms = {'CPF','CNPJ','RG','CEP','INSS','SUS','MEI','NR','EPI','IA','TI','FGTS','PDF','CRM','CLT','ABNT','ASR','PCM','API','CPU','GPU','USB','APK'};
   final m = RegExp(r'^([A-Z]+)([0-9]*)$').firstMatch(word.text);
   if (m != null && acronyms.contains(m.group(1))) {
     final prefix = m.group(1)!;

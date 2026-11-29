@@ -49,6 +49,7 @@ class SharedAudioCapture {
   late final _warmVoice = WarmVoiceCache<StreamingAsrWorker>(_createPreparedStreaming);
   bool _preloadAllowed = true;
   Future<void>? _starting;
+  Future<void>? _preparing;
   Future<CapturedAudio?>? _stopping;
   bool _active = false;
   bool _transcribing = false;
@@ -96,6 +97,17 @@ class SharedAudioCapture {
   Future<void> prepareVoice() async {
     _preloadAllowed = true;
     if (_active || _starting != null) return;
+    if (_preparing != null) return _preparing!;
+    final pending = _prepareVoiceInternal();
+    _preparing = pending;
+    try {
+      await pending;
+    } finally {
+      if (identical(_preparing, pending)) _preparing = null;
+    }
+  }
+
+  Future<void> _prepareVoiceInternal() async {
     try {
       final ready = await _warmVoice.prepare();
       if (ready && _preloadAllowed && !_active && _starting == null) {
@@ -150,7 +162,10 @@ class SharedAudioCapture {
       if (followVoice) {
         // Preferir hipóteses parciais de streaming quando presentes no build.
         // Se a inicialização não funcionar, usar Whisper sem perder a câmera.
+        final wait = Stopwatch()..start();
+        voiceTrace.add('asr_cache_take_start', {'ready': _warmVoice.isReady, 'preparing': _preparing != null});
         final cached = await _warmVoice.take();
+        voiceTrace.add('asr_cache_take_end', {'elapsed_ms': wait.elapsedMilliseconds, 'reused': cached != null});
         if (cached != null) {
           try {
             cached.resume();
@@ -163,6 +178,7 @@ class SharedAudioCapture {
           }
         }
         if (_recognizer == null && await StreamingModelFiles.isBundled()) {
+          voiceTrace.add('asr_cold_start');
           final online = StreamingAsrWorker(
             onText: onTranscript,
             onStatus: onStatus,

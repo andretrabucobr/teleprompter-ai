@@ -190,4 +190,19 @@ void main() {
     expect(t.accept('projeto', isFinal: false, allowRewind: false).highlight, 1);
     expect(t.accept('projeto importante', isFinal: false, allowRewind: false).highlight, 5);
   });
+  test('recupera cauda única após lacuna extensa sem retrocesso', () {
+    final t = ContextualScriptTracker('Hoje eu vou ler este roteiro com calma agora vamos gravar');
+    final heard = ['Hoje', 'calma', 'agora', 'vamos', 'gravar'];
+    final update = t.acceptTimedWords(
+      heard.map((word) => AsrWordTiming(text: word, startSeconds: 0, endSeconds: .1, tokenCount: 1)).toList(),
+      isFinal: false, allowRewind: false,
+    );
+    expect(update.state.highlight, 10);
+    expect(update.matches.map((m) => m.index), [0, 7, 8, 9, 10]);
+  });
+  test('número feminino e siglas técnicas aceitam formas faladas', () {
+    final t = ContextualScriptTracker('2 salas PCM e ASR');
+    expect(t.accept('duas salas pe ce eme e a esse erre', isFinal: true).confirmed, 4);
+  });
+
 }

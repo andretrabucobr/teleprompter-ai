@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
@@ -19,6 +20,7 @@ import '../widgets/flow_reader_text.dart';
 import '../core/confirmed_word_cursor.dart';
 import '../core/screen_awake_policy.dart';
 import '../core/voice_scroll_gate.dart';
+import '../core/voice_scroll_motion.dart';
 import '../core/contextual_script_tracker.dart';
 import '../services/remote_session.dart';
 import '../services/shared_audio_capture.dart';
@@ -39,7 +41,7 @@ class TeleprompterPage extends StatefulWidget {
 }
 
 class _TeleprompterPageState extends State<TeleprompterPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _repository = ScriptRepository();
   final _script = TextEditingController(text: ScriptRepository.sample);
   final _scroll = ScrollController();
@@ -85,6 +87,10 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   List<List<int>>? _cachedWordOffsets;
   int _lastDiagnosticAt = 0;
   double? _voiceDestination;
+  late final Ticker _voiceMotionTicker;
+  Duration? _voiceMotionLastFrame;
+  int _voiceMotionEpoch = 0;
+  int _scrollRequest = 0;
   Timer? _fullScreenControlsTimer;
   Future<void> _wakeLockSequence = Future<void>.value();
   bool _foreground = true;
@@ -131,9 +137,6 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   String _lastRecognizedText = '';
   List<AsrWordTiming>? _currentTimedWords;
   double _currentAudioEndMs = 0;
-  int _timedReplayGeneration = 0;
-  final List<TimedScriptWordMatch> _timedReplayQueue = [];
-  bool _timedReplayScheduled = false;
   String _firstRawHypothesis = '';
   String _firstMatchedWord = '';
   String _firstHighlightedWord = '';
@@ -150,8 +153,12 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   @override
   void initState() {
     super.initState();
+    _voiceMotionTicker = createTicker(_stepVoiceMotion);
     WidgetsBinding.instance.addObserver(this);
     _script.addListener(_scriptChanged);
+    if (_foreground && _scrollMode == ScrollMode.voice) {
+      unawaited(_capture.prepareVoice());
+    }
     _load();
   }
 
@@ -243,7 +250,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _scriptRevision++;
     _cachedWordOffsets = null;
     _voiceScrollEpoch++;
-    _voiceDestination = null;
+    _stopVoiceMotion();
     _undoIndex = null;
     _matcher = ScriptMatcher(_script.text);
     _navigation = ReadingNavigation(_script.text, _matcher.words);
@@ -478,14 +485,17 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     final timedMatches = timedUpdate?.matches ?? const <TimedScriptWordMatch>[];
     final fullUpdate = timedUpdate?.state ?? _tracker.accept(heard, isFinal: isFinal,
       adjacentOnly: adjacentOnly, allowRewind: false);
-    // Quando o decoder entrega várias palavras de uma vez, percorre os destaques
-    // na ordem temporal original, um por frame, em vez de saltar para a cauda.
-    final replayMatches = timedMatches.length > 1
-        ? timedMatches
-        : const <TimedScriptWordMatch>[];
-    final update = replayMatches.isEmpty
-        ? fullUpdate
-        : TrackingUpdate(fullUpdate.confirmed, replayMatches.first.index, replayMatches.first.index);
+    // A hipótese já foi reconhecida: mostre a última palavra imediatamente.
+    // Não reproduza palavras antigas em frames artificiais; a rolagem é
+    // interpolada independentemente e nunca alimenta o cursor de leitura.
+    final update = fullUpdate;
+    if (voiceTrace.enabled && timedMatches.isNotEmpty) {
+      voiceTrace.add('timed_script_matches', {
+        'indices': timedMatches.map((match) => match.index).toList(),
+        'audio_end_ms': _currentAudioEndMs,
+        'recognized_words': timedWords?.length ?? 0,
+      });
+    }
     final changed = update.highlight != _highlightIndex;
     final firstMatchIndex = timedMatches.isNotEmpty ? timedMatches.first.index
         : (fullUpdate.highlight != previousHighlight ? fullUpdate.highlight : -1);
@@ -561,62 +571,6 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       // lida, mas NÃO altera a posição visual durante a pausa.
       _broadcast();
     }
-    if (timedUpdate?.revised == true) _timedReplayQueue.clear();
-    if (replayMatches.length > 1) {
-      _replayTimedMatches(replayMatches.skip(1).toList(growable: false), decision);
-    }
-  }
-
-  void _replayTimedMatches(
-    List<TimedScriptWordMatch> matches,
-    VoiceScrollDecision decision,
-  ) {
-    for (final match in matches) {
-      final lastQueued = _timedReplayQueue.isEmpty
-          ? _highlightIndex
-          : _timedReplayQueue.last.index;
-      if (match.index > lastQueued &&
-          match.index < _matcher.words.length) {
-        _timedReplayQueue.add(match);
-      }
-    }
-    if (_timedReplayScheduled || _timedReplayQueue.isEmpty) return;
-    _timedReplayScheduled = true;
-    final generation = _timedReplayGeneration;
-    final epoch = _voiceScrollEpoch;
-    var sequence = 0;
-    void nextFrame(Duration _) {
-      if (!mounted || generation != _timedReplayGeneration ||
-          epoch != _voiceScrollEpoch || !_playing) {
-        _timedReplayQueue.clear();
-        _timedReplayScheduled = false;
-        return;
-      }
-      if (_timedReplayQueue.isEmpty) {
-        _timedReplayScheduled = false;
-        return;
-      }
-      final match = _timedReplayQueue.removeAt(0);
-      if (match.index > _highlightIndex) {
-        _highlightIndex = match.index;
-        _focusIndex = (match.index + 1).clamp(0, _matcher.words.length - 1).toInt();
-        sequence++;
-        if (voiceTrace.enabled) {
-          voiceTrace.add('timed_word_replay', {
-            'index': match.index,
-            'word': _matcher.words[match.index].text,
-            'start_ms': (match.startSeconds * 1000).round(),
-            'end_ms': (match.endSeconds * 1000).round(),
-            'audio_end_ms': _currentAudioEndMs,
-            'frame_sequence': sequence,
-          });
-        }
-        if (decision == VoiceScrollDecision.advance) _scrollToFocus();
-        _broadcast();
-      }
-      WidgetsBinding.instance.scheduleFrameCallback(nextFrame);
-    }
-    WidgetsBinding.instance.scheduleFrameCallback(nextFrame);
   }
 
   void _onSpeechActivity(bool active) {
@@ -647,9 +601,42 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     if (active && _highlightIndex >= 0) _scrollToFocus();
   }
 
-  void _freezeAutomaticScroll() {
+  void _stopVoiceMotion() {
+    _scrollRequest++;
     _voiceDestination = null;
+    _voiceMotionLastFrame = null;
+    _voiceMotionTicker.stop();
+  }
+
+  void _freezeAutomaticScroll() {
+    _stopVoiceMotion();
     if (_scroll.hasClients) _scroll.jumpTo(_scroll.offset);
+  }
+
+  void _stepVoiceMotion(Duration elapsed) {
+    if (!mounted || !_scroll.hasClients || !_playing || !_foreground ||
+        _manualScrolling || _scrollMode != ScrollMode.voice ||
+        _voiceMotionEpoch != _voiceScrollEpoch ||
+        (!_speech.running && !_voiceScrollGate.isSpeaking) ||
+        _voiceDestination == null) {
+      _stopVoiceMotion();
+      return;
+    }
+    final previous = _voiceMotionLastFrame;
+    _voiceMotionLastFrame = elapsed;
+    final seconds = previous == null
+        ? 1 / 60 : (elapsed - previous).inMicroseconds / 1000000;
+    final target = _voiceDestination!.clamp(0.0, _scroll.position.maxScrollExtent).toDouble();
+    final current = _scroll.offset;
+    final next = VoiceScrollMotion.step(
+      current: current, target: target, seconds: seconds, viewport: _viewerHeight,
+    );
+    if ((next - current).abs() > .001) _scroll.jumpTo(next);
+    if ((next - target).abs() < .001) {
+      _voiceMotionTicker.stop();
+      _voiceMotionLastFrame = null;
+      if (voiceTrace.enabled) voiceTrace.add('voice_scroll_settled', {'offset': next});
+    }
   }
 
   TextStyle _readingStyle() => TextStyle(
@@ -667,6 +654,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
         !_voiceScrollGate.isSpeaking;
     if (_manualScrolling || blockedBySilence()) return;
     final capturedEpoch = _voiceScrollEpoch;
+    final request = ++_scrollRequest;
     // Fixar a última palavra lida no terço superior, mantendo as próximas
     // linhas visíveis. Sem confirmação do ASR não há chamada automática.
     final targetIndex = _scrollMode == ScrollMode.voice
@@ -675,7 +663,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     if (targetIndex < 0 || targetIndex >= _matcher.words.length) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients || _manualScrolling || blockedBySilence() ||
-          capturedEpoch != _voiceScrollEpoch) return;
+          capturedEpoch != _voiceScrollEpoch || request != _scrollRequest) return;
       if (targetIndex >= _matcher.words.length) return;
       final word = _matcher.words[targetIndex];
       final render = _readerKey.currentContext?.findRenderObject();
@@ -688,10 +676,25 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       // a animação se a linha de destino não mudou.
       if (!force && _scrollMode == ScrollMode.voice &&
           _voiceDestination != null && (_voiceDestination! - destination).abs() < 1.5) return;
-      _voiceDestination = destination;
-      if ((_scroll.offset - destination).abs() < 1.5) return;
-      _scroll.animateTo(destination, duration: const Duration(milliseconds: 90), curve: Curves.easeOutCubic);
+      if (!force && _playing && _scrollMode == ScrollMode.voice) {
+        _voiceDestination = destination;
+        _voiceMotionEpoch = capturedEpoch;
+        if (voiceTrace.enabled) voiceTrace.add('voice_scroll_target', {
+          'index': targetIndex, 'from': _scroll.offset, 'to': destination,
+        });
+        if (!_voiceMotionTicker.isActive && (_scroll.offset - destination).abs() > .5) {
+          _voiceMotionLastFrame = null;
+          _voiceMotionTicker.start();
+        }
+      } else {
+        _voiceMotionTicker.stop();
+        _voiceMotionLastFrame = null;
+        _voiceDestination = null;
+        if ((_scroll.offset - destination).abs() < 1.5) return;
+        _scroll.animateTo(destination, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic);
+      }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _tick(Timer _) {
@@ -793,7 +796,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _firstHighlightMs = null;
     _firstVoiceMs = null;
     _voiceSessionClock..reset()..start();
-    if (voiceTrace.enabled) voiceTrace.add('play', {'script': _script.text, 'focus': _focusIndex, 'anchor': _activeIndex, 'highlight': _highlightIndex, 'camera': _mode == PrompterMode.camera, 'font_size': _fontSize});
+    if (voiceTrace.enabled) voiceTrace.add('play', {'script': _script.text, 'focus': _focusIndex, 'anchor': _activeIndex, 'highlight': _highlightIndex, 'camera': _mode == PrompterMode.camera, 'font_size': _fontSize, 'voice_model_preloaded': _capture.voicePrepared});
     _playPending = true;
     _broadcast();
     _pendingVoiceActivity = false;
@@ -856,9 +859,6 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   }
 
   Future<void> _pause() async {
-    _timedReplayGeneration++;
-    _timedReplayQueue.clear();
-    _timedReplayScheduled = false;
     int? afterSpeech(int? value) => value == null || _firstVoiceMs == null ? null : value - _firstVoiceMs!;
     voiceTrace.add('voice_latency_summary', {
       'speech_onset_session_ms': _firstVoiceMs,
@@ -942,9 +942,6 @@ class _TeleprompterPageState extends State<TeleprompterPage>
 
   void _seekTo(int index, {bool reposition = true}) {
     if (_matcher.words.isEmpty || !mounted) return;
-    _timedReplayGeneration++;
-    _timedReplayQueue.clear();
-    _timedReplayScheduled = false;
     final next = index.clamp(0, _matcher.words.length - 1).toInt();
     voiceTrace.add('seek', {'from': _focusIndex, 'to': next});
     if (!reposition && next == _focusIndex) {
@@ -986,6 +983,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
         (n is ScrollUpdateNotification && n.dragDetails != null)) {
       if (!_manualScrolling || n is ScrollStartNotification) _voiceScrollEpoch++;
       _manualScrolling = true;
+      _stopVoiceMotion();
     } else if (n is ScrollEndNotification && _manualScrolling) {
       final target = _wordAtReadingLine();
       final epoch = ++_voiceScrollEpoch;
@@ -1233,6 +1231,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       'audio_capture': accepted == 'audio',
       'audio_source': accepted == 'audio' ? 'exact PCM chunks passed to Nemotron' : null,
     });
+    if (_foreground && !_playing && !_playPending) unawaited(_capture.prepareVoice());
     if (mounted) setState(() {});
     _notice(accepted == 'audio'
         ? 'Diagnóstico com áudio iniciado. Pressione Iniciar para começar a leitura.'
@@ -1248,7 +1247,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build36_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build37_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1257,8 +1256,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       await SharePlus.instance.share(ShareParams(
         files: files,
         text: files.length == 1
-            ? 'Diagnóstico FlowText Build 35 (JSON)'
-            : 'Diagnóstico FlowText Build 35 (JSON + áudio PCM original)',
+            ? 'Diagnóstico FlowText Build 37 (JSON)'
+            : 'Diagnóstico FlowText Build 37 (JSON + áudio PCM original)',
       ));
     } catch (e) {
       if (mounted) _notice('Falha ao exportar diagnóstico: $e');
@@ -1746,6 +1745,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _recordingBusy = false;
     _syncScreenAwake();
     _ticker?.cancel();
+    _voiceMotionTicker.dispose();
     _saveTimer?.cancel();
     _fullScreenControlsTimer?.cancel();
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)

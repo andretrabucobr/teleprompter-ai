@@ -89,4 +89,16 @@ void main() {
     gate.addPcm(syntheticPcm(0, 140));
     expect(gate.recentSpeech, isFalse);
   });
+  test('ruído alto após zeros iniciais não mantém fala indefinidamente', () {
+    final gate = SpeechActivityGate(minimumSpeechFrames: 2);
+    gate.addPcm(syntheticPcm(0, 12));
+    gate.addPcm(syntheticPcm(.022, 160));
+    expect(gate.noiseFloorRms, greaterThan(.012));
+    expect(gate.currentlySpeaking, isFalse);
+    gate.addPcm(syntheticPcm(.08, 20));
+    expect(gate.currentlySpeaking, isTrue);
+    gate.addPcm(syntheticPcm(.022, 100));
+    expect(gate.currentlySpeaking, isFalse);
+  });
+
 }

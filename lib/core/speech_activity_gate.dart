@@ -211,7 +211,10 @@ class SpeechActivityGate {
     final high = sorted[(sorted.length * .80).floor()];
     if (middle > low * 1.55 || high > low * 2.1) return;
     final estimate = low.clamp(.0001, .035).toDouble();
-    if (estimate > _noiseFloor * 1.15) {
+    // A tolerância de convergência deve ser menor que a histerese
+    // de saída (1.12). Com 1.15 o piso estabiliza abaixo do ruído
+    // e a fala permanece ativa mesmo em um ambiente constante.
+    if (estimate > _noiseFloor * 1.03) {
       _noiseFloor = (_noiseFloor * .65 + estimate * .35).clamp(.0001, .035).toDouble();
       if (!_calibrated) {
         _calibrated = true;

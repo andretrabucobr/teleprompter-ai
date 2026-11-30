@@ -158,13 +158,21 @@ def configurar_android() -> None:
             raise SystemExit('AndroidManifest.xml sem tag <application>.')
         content = content.replace('<application',
                                   f'<application android:label="{APP_DISPLAY_NAME}"', 1)
-    # Flutter generates the manifest during CI. Keep the same root task
-    # when Samsung's taskbar sends a new launcher intent.
+    # Keep the existing root task when the launcher opens MainActivity.
     def single_task(match):
         tag = match.group(0)
         tag = re.sub(r'\s+android:launchMode\s*=\s*"[^"]*"', '', tag)
         tag = re.sub(r'\s+android:taskAffinity\s*=\s*"[^"]*"', '', tag)
-        return re.sub(r'(\s*/?>)
+        if tag.endswith('/>'):
+            return tag[:-2].rstrip() + ' android:launchMode="singleTask" />'
+        return tag[:-1].rstrip() + ' android:launchMode="singleTask">'
+    content, count = re.subn(
+        r'<activity\b(?=[^>]*android:name\s*=\s*"[^"]*MainActivity")[^>]*>',
+        single_task, content, count=1, flags=re.S,
+    )
+    if count != 1:
+        raise SystemExit('MainActivity ausente no manifesto Android.')
+    ANDROID_MANIFEST.write_text(content, encoding='utf-8')
 
     for gradle in (ROOT / 'android/app/build.gradle.kts', ROOT / 'android/app/build.gradle'):
         if gradle.is_file():

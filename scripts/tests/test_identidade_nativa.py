@@ -26,10 +26,11 @@ class IdentidadeNativaTests(unittest.TestCase):
 
     def configure(self, platform):
         for script in ('configurar_plataformas.py', 'configurar_splash.py'):
-            subprocess.run(
+            result = subprocess.run(
                 [sys.executable, str(self.root / 'scripts' / script), '--platform', platform],
-                cwd=self.root, check=True, capture_output=True, text=True,
+                cwd=self.root, capture_output=True, text=True,
             )
+            self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
 
     def test_android_name_icon_and_splash_are_idempotent(self):
         main = self.root / 'android/app/src/main'

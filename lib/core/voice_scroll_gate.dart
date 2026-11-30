@@ -51,6 +51,7 @@ class VoiceScrollGate {
   }) {
     if (!hasActivityDetector) return VoiceScrollDecision.advance;
     if (_speaking) return VoiceScrollDecision.advance;
+    if (isFinal && _usedTrailingFinal) return VoiceScrollDecision.ignore;
     // A primeira hipótese alinhada não precisa esperar o VAD estabilizar.
     // Continua sem mover a tela; o chamador exige coincidência adjacente.
     if (initialSpeechEvidence && !_usedTrailingHighlight) return VoiceScrollDecision.highlightOnly;

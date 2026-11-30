@@ -120,4 +120,14 @@ void main() {
     expect(gate.isSpeaking, isFalse);
   });
 
+  test('final tardia duplicada é ignorada mesmo sem novo destaque', () {
+    final gate = VoiceScrollGate();
+    gate.onSpeechActivity(true, at: t0);
+    gate.onSpeechActivity(false, at: t0);
+    final result = gate.decide(hasActivityDetector: true, isFinal: true, at: t0.add(const Duration(milliseconds: 100)));
+    expect(result, VoiceScrollDecision.highlightOnly);
+    gate.onFinal(result);
+    expect(gate.decide(hasActivityDetector: true, isFinal: true, initialSpeechEvidence: true,
+        at: t0.add(const Duration(milliseconds: 200))), VoiceScrollDecision.ignore);
+  });
 }

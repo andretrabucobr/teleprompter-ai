@@ -83,3 +83,7 @@ Veja [notas](docs/BETA_2_BUILD_41.md). Decodificador da Build 40 mantido, replay
 ## Build 42 — estabilidade e recuperação de sessão
 
 Veja [notas](docs/BETA_2_BUILD_42.md). Android singleTask, checkpoints privados de sessão e diagnóstico e permissões iniciais.
+
+## Build 43 — laboratório ASR
+
+Veja [notas](docs/BETA_2_BUILD_43.md). Cooldown de pré-carga após pressão de memória; VAD neural em observação no diagnóstico; laboratório local de traces e replay.

@@ -30,6 +30,21 @@ class StreamingModelFiles {
   final String joiner;
   final String tokens;
 
+  static Future<String?> prepareShadowVad() async {
+    try {
+      final data = await rootBundle.load('$_assets/silero_vad.onnx');
+      if (data.lengthInBytes < 100000 || data.lengthInBytes > 10000000) return null;
+      final root = await getApplicationSupportDirectory();
+      final file = File('${root.path}/silero_vad_build43.onnx');
+      if (!await file.exists() || await file.length() != data.lengthInBytes) {
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+        await tmp.rename(file.path);
+      }
+      return file.path;
+    } catch (_) { return null; }
+  }
+
   static const _assets = 'assets/models/streaming';
   static const _modelIds = {
     'sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-80ms-int8-2026-06-11',
@@ -200,6 +215,7 @@ class StreamingAsrWorker implements AsrWorker {
     final startup = Stopwatch()..start();
     _threads = Platform.numberOfProcessors >= 8 ? 4 : 2;
     final files = await StreamingModelFiles.prepare();
+    final vadPath = await StreamingModelFiles.prepareShadowVad();
     _modelId = files.modelId;
     final ready = Completer<void>();
     final events = ReceivePort();
@@ -217,6 +233,7 @@ class StreamingAsrWorker implements AsrWorker {
           voiceTrace.add('asr_ready', {'startup_ms': _startupMs, 'warmup_ms': _warmupMs, 'threads': _threads, 'model': files.modelId,
             'decoding_method': 'greedy_search', 'blank_penalty': .5,
             'empty_endpoint_silence_s': 8.0, 'text_endpoint_silence_s': .9,
+            'vad_shadow_asset': vadPath != null, 'vad_shadow_only': true,
           });
           if (!ready.isCompleted) ready.complete();
           onStatus('Reconhecimento STREAMING pt-BR pronto.');
@@ -288,6 +305,16 @@ class StreamingAsrWorker implements AsrWorker {
               }
             }
           }
+        case 'vad_shadow':
+          if (_running && _following && event['epoch'] == _epoch) {
+            voiceTrace.add('vad_neural_shadow', {
+              'epoch': _epoch, 'audio_end_ms': event['audioEndMs'],
+              'speaking': event['speaking'], 'inference_us': event['inferenceUs'],
+              'energy_gate_at_delivery': _gate.currentlySpeaking,
+            });
+          }
+        case 'vad_shadow_status':
+          voiceTrace.add('vad_neural_status', {'state': event['state'], 'message': event['message']});
         case 'endpoint':
           if (_running && _following && event['epoch'] == _epoch) {
             voiceTrace.add('asr_endpoint', {
@@ -327,6 +354,7 @@ class StreamingAsrWorker implements AsrWorker {
           'joiner': files.joiner,
           'tokens': files.tokens,
           'threads': _threads,
+          if (vadPath != null) 'vadPath': vadPath,
         },
         debugName: 'teleprompter_streaming_ptbr',
       );
@@ -409,6 +437,7 @@ class StreamingAsrWorker implements AsrWorker {
         'frame': ++_frameSequence,
         'audioEndMs': frameAudioEndMs,
         'sentUs': Timeline.now,
+        'shadowVad': voiceTrace.enabled && voiceTrace.recordAudio,
         'pcm': TransferableTypedData.fromList([frame]),
       });
     }
@@ -509,6 +538,11 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
   final commands = ReceivePort();
   sherpa.OnlineRecognizer? recognizer;
   sherpa.OnlineStream? stream;
+  sherpa.VoiceActivityDetector? shadowVad;
+  bool? shadowState;
+  double lastShadowMs = -1000;
+  int shadowMicros = 0;
+  bool shadowUnavailable = false;
   try {
     await sherpa.initBindingsAsync();
     recognizer = sherpa.OnlineRecognizer(sherpa.OnlineRecognizerConfig(
@@ -579,6 +613,10 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
       }
       if (event['type'] == 'reset') {
         recognizer.reset(stream);
+        shadowVad?.reset();
+        shadowState = null;
+        lastShadowMs = -1000;
+        shadowMicros = 0;
         endpointGuard.reset();
         segment = 0;
         lastPartial = '';
@@ -604,6 +642,53 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
           energy += value * value;
         }
         final audioEnd = (event['audioEndMs'] as num).toDouble();
+        // Neural VAD is an observation-only experiment. Never gate, drop,
+        // alter, or reorder PCM; production cursor still uses Build 42 VAD.
+        if (event['shadowVad'] == true && !shadowUnavailable) {
+          try {
+            if (shadowVad == null) {
+              final path = config['vadPath'] as String?;
+              if (path == null) {
+                shadowUnavailable = true;
+                events.send({'type': 'vad_shadow_status', 'state': 'asset_missing'});
+              } else {
+                shadowVad = sherpa.VoiceActivityDetector(
+                  config: sherpa.VadModelConfig(
+                    sileroVad: sherpa.SileroVadModelConfig(
+                      model: path, threshold: .5, minSilenceDuration: .44,
+                      minSpeechDuration: .10, maxSpeechDuration: 20,
+                    ),
+                    numThreads: 1, debug: false,
+                  ),
+                  bufferSizeInSeconds: 30,
+                );
+                events.send({'type': 'vad_shadow_status', 'state': 'ready'});
+              }
+            }
+            final vad = shadowVad;
+            if (vad != null) {
+              final vadClock = Stopwatch()..start();
+              vad.acceptWaveform(samples);
+              final detected = vad.isDetected();
+              while (!vad.isEmpty()) { vad.pop(); }
+              shadowMicros += vadClock.elapsedMicroseconds;
+              if (detected != shadowState || audioEnd - lastShadowMs >= 500) {
+                events.send({
+                  'type': 'vad_shadow', 'epoch': epoch, 'audioEndMs': audioEnd,
+                  'speaking': detected, 'inferenceUs': shadowMicros,
+                });
+                shadowState = detected;
+                lastShadowMs = audioEnd;
+                shadowMicros = 0;
+              }
+            }
+          } catch (error) {
+            shadowUnavailable = true;
+            shadowVad?.free();
+            shadowVad = null;
+            events.send({'type': 'vad_shadow_status', 'state': 'fallback', 'message': '$error'});
+          }
+        }
         endpointGuard.observe(rms: samples.isEmpty ? 0.0 : math.sqrt(energy / samples.length), audioEndMs: audioEnd);
         stream.acceptWaveform(samples: samples, sampleRate: 16000);
         var decoded = false;
@@ -672,6 +757,7 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
   } catch (error) {
     events.send({'type': 'error', 'message': '$error'});
   } finally {
+    shadowVad?.free();
     stream?.free();
     recognizer?.free();
     commands.close();

@@ -135,6 +135,10 @@ def main() -> None:
     sha, size = VARIANTS[args.chunk_ms]
     model = MODEL.replace('-560ms-', f'-{args.chunk_ms}ms-')
     install(args.archive, expected_sha256=sha, expected_size=size, model=model)
+    # An explicitly offline installation must not attempt a download.
+    if args.archive is None:
+        from instalar_vad import main as install_vad
+        install_vad()
 
 
 if __name__ == '__main__':

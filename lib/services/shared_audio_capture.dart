@@ -13,6 +13,7 @@ import 'streaming_asr_worker.dart';
 import 'whisper_asr_worker.dart';
 import 'warm_voice_cache.dart';
 import 'android_permissions.dart';
+import '../core/asr_preload_policy.dart';
 
 class CapturedAudio {
   const CapturedAudio({
@@ -49,6 +50,7 @@ class SharedAudioCapture {
   AsrWorker? _recognizer;
   late final _warmVoice = WarmVoiceCache<StreamingAsrWorker>(_createPreparedStreaming);
   bool _preloadAllowed = true;
+  final _preloadPolicy = AsrPreloadPolicy();
   Future<void>? _starting;
   Future<void>? _preparing;
   Future<CapturedAudio?>? _stopping;
@@ -95,7 +97,11 @@ class SharedAudioCapture {
     }
   }
 
-  Future<void> prepareVoice() async {
+  Future<void> prepareVoice({bool explicitPlay = false}) async {
+    if (!_preloadPolicy.allows(explicitPlay: explicitPlay)) {
+      voiceTrace.add('asr_preload_deferred', {'reason': 'memory_pressure_cooldown'});
+      return;
+    }
     _preloadAllowed = true;
     if (_active || _starting != null) return;
     if (_preparing != null) return _preparing!;
@@ -121,6 +127,15 @@ class SharedAudioCapture {
   }
 
   Future<void> releasePreparedVoice({String reason = 'unspecified'}) async {
+    if (reason == 'memory_pressure') {
+      _preloadPolicy.memoryPressure();
+      // Do not queue a redundant release behind a pending model take when
+      // Play is already loading the active recognizer.
+      if (_active || _starting != null) {
+        voiceTrace.add('asr_cache_release_skipped', {'reason': reason, 'active_or_starting': true});
+        return;
+      }
+    }
     voiceTrace.add('asr_cache_release_requested', {
       'reason': reason, 'ready': _warmVoice.isReady, 'preparing': _preparing != null,
       'active': _active,

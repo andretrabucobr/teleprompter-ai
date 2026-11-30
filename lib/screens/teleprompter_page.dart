@@ -27,6 +27,8 @@ import '../services/shared_audio_capture.dart';
 import '../services/voice_trace.dart';
 import '../services/video_audio_composer.dart';
 import '../services/script_repository.dart';
+import '../services/reading_session_store.dart';
+import '../services/android_permissions.dart';
 import '../services/speech_follow_service.dart';
 import 'remote_controller_page.dart';
 
@@ -43,6 +45,107 @@ class TeleprompterPage extends StatefulWidget {
 class _TeleprompterPageState extends State<TeleprompterPage>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _repository = ScriptRepository();
+  final _sessionStore = ReadingSessionStore();
+  Timer? _checkpointTimer;
+  bool _checkpointWarning = false;
+  bool _permissionSetupRunning = false;
+  bool _restoring = true;
+  bool _resumeCameraPreview = false;
+  Future<void>? _backgroundPause;
+
+  Map<String, Object?> _sessionData() => {
+    'script': _script.text, 'active': _activeIndex, 'focus': _focusIndex,
+    'highlight': _highlightIndex, 'font': _fontSize, 'speed': _speed,
+    'mode': _mode.name, 'scrollMode': _scrollMode.name, 'mirror': _mirror,
+    'editing': _editing, 'fullScreen': _fullScreen,
+    'offset': _scroll.hasClients ? _scroll.offset : 0.0,
+  };
+
+  Future<void> _saveCheckpoint({bool force = false}) async {
+    if (_restoring || !_scriptLoaded) return;
+    try {
+      await Future.wait<void>([
+        _sessionStore.save(_sessionData()),
+        voiceTrace.checkpoint(force: force),
+      ]);
+    } catch (e) {
+      if (!_checkpointWarning && mounted) {
+        _checkpointWarning = true;
+        _notice('Falha ao salvar checkpoint local: $e');
+      }
+    }
+  }
+
+  Future<void> _setupInitialPermissions() async {
+    if (!mounted || !_foreground || _permissionSetupRunning) return;
+    _permissionSetupRunning = true;
+    try {
+      final status = await AndroidPermissions.status();
+      if (!mounted || !_foreground || status == null || status['initialHandled'] == true) return;
+      if (status['microphone'] == true && status['camera'] == true) {
+        await AndroidPermissions.initialRequest(request: false);
+        return;
+      }
+      final accepted = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Configurar câmera e microfone'),
+          content: const Text('O microfone acompanha a leitura por voz; a câmera permite gravar vídeos. Autorize agora para não interromper sua leitura. Nenhum dos dois será ligado por esta configuração. Você pode usar o modo de velocidade sem conceder acesso.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Agora não')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Configurar permissões')),
+          ],
+        ),
+      );
+      if (mounted && _foreground) {
+        await AndroidPermissions.initialRequest(request: accepted == true);
+      }
+    } catch (e) {
+      if (mounted) _notice('Permissões podem ser concedidas ao usar cada recurso.');
+    } finally { _permissionSetupRunning = false; }
+  }
+
+  void _restoreSession(Map<String, dynamic> state) {
+    final last = _matcher.words.length - 1;
+    int index(String key, int fallback) =>
+        (state[key] is int ? state[key] as int : fallback).clamp(-1, last).toInt();
+    double number(String key, double fallback, double min, double max) {
+      final value = state[key];
+      return value is num && value.isFinite ? value.toDouble().clamp(min, max).toDouble() : fallback;
+    }
+    _fontSize = number('font', _fontSize, 12, 200);
+    _speed = number('speed', _speed, 10, 140);
+    _scrollMode = state['scrollMode'] == 'speed' ? ScrollMode.speed : ScrollMode.voice;
+    _mode = state['mode'] == 'camera' ? PrompterMode.camera : PrompterMode.external;
+    _mirror = state['mirror'] == true;
+    _editing = state['editing'] != false;
+    _fullScreen = state['fullScreen'] == true;
+    if (_fullScreen) _editing = false;
+    _fullScreenControlsVisible = _fullScreen;
+    _activeIndex = index('active', -1);
+    _highlightIndex = index('highlight', -1);
+    _focusIndex = index('focus', 0);
+    // A nova captura começa no ponto visual já lido; não reprocessa
+    // hipóteses de uma sessão anterior. A reprodução sempre fica pausada.
+    if (_scrollMode == ScrollMode.voice && _highlightIndex > _activeIndex) {
+      _activeIndex = _highlightIndex;
+    }
+    _tracker = ContextualScriptTracker(_script.text, anchor: _activeIndex, highlight: _highlightIndex);
+    _readingCursor.seek(_activeIndex);
+    if (_mode == PrompterMode.camera) _cameraError = 'Toque para reativar a câmera';
+    final offset = number('offset', 0, 0, 10000000);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_fullScreen) {
+        unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky).catchError((Object _) {}));
+      }
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent).toDouble());
+      }
+      _syncScreenAwake();
+    });
+  }
   final _script = TextEditingController(text: ScriptRepository.sample);
   final _scroll = ScrollController();
   late final SpeechFollowService _speech = SpeechFollowService(
@@ -164,7 +267,11 @@ class _TeleprompterPageState extends State<TeleprompterPage>
 
   Future<void> _load() async {
     try {
-      final content = await _repository.load();
+      final savedSession = await _sessionStore.load();
+      var recoveredDiagnostic = false;
+      try { recoveredDiagnostic = await voiceTrace.restore(); }
+      catch (e) { if (mounted) _notice('Não foi possível recuperar o diagnóstico: $e'); }
+      final content = savedSession?['script'] as String? ?? await _repository.load();
       final savedVideos = await _repository.listVideos();
       final savedFont = await _repository.loadFontSize();
       if (mounted) {
@@ -181,13 +288,25 @@ class _TeleprompterPageState extends State<TeleprompterPage>
           _highlightIndex = -1;
           _focusIndex = _readingCursor.nextIndex;
           if (savedVideos.isNotEmpty) _latestVideo = savedVideos.first;
+          if (savedSession != null) _restoreSession(savedSession);
         });
+        if (recoveredDiagnostic || (savedSession != null && _highlightIndex >= 0)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _notice('Sessão recuperada. Pressione Play para continuar.');
+          });
+        }
       }
     } catch (e) {
       if (mounted) _notice('Não foi possível abrir o roteiro salvo: $e');
     } finally {
       if (mounted) {
-        setState(() => _scriptLoaded = true);
+        setState(() { _scriptLoaded = true; _restoring = false; });
+        _checkpointTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+          unawaited(_saveCheckpoint());
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_setupInitialPermissions());
+        });
         _broadcast();
         if (_foreground && _scrollMode == ScrollMode.voice && !_playPending && !_playing) {
           unawaited(_capture.prepareVoice());
@@ -266,7 +385,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _lastRecognizedText = '';
     _broadcast();
     _saveTimer?.cancel();
-    if (_remoteSavingScript) return;
+    if (_remoteSavingScript || _restoring) return;
     _saveTimer = Timer(const Duration(milliseconds: 600), () async {
       try {
         await _persistScript(_script.text);
@@ -427,7 +546,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
 
   void _onTranscript(String transcript, bool isFinal) {
     if (voiceTrace.enabled) voiceTrace.add('transcript_callback', {'text': transcript, 'final': isFinal, 'playing': _playing, 'pending': _playPending, 'manual': _manualScrolling, 'resetting': _resettingVoice, 'mode': _scrollMode.name});
-    if ((!_playing && !_playPending) || _scrollMode != ScrollMode.voice || !mounted ||
+    if (!_foreground || (!_playing && !_playPending) || _scrollMode != ScrollMode.voice || !mounted ||
         _manualScrolling || _resettingVoice) return;
     final heard = transcript.trim();
     if (heard.isEmpty) return;
@@ -779,6 +898,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   }
 
   Future<void> _play() async {
+    if (!_foreground || _restoring || _permissionSetupRunning || _backgroundPause != null) return;
     if (_remoteSavingScript) throw StateError('Aguarde o salvamento do roteiro.');
     if (_playing) {
       _enterFullScreen();
@@ -906,6 +1026,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _fullScreenControlsTimer?.cancel();
     _syncScreenAwake();
     _broadcast();
+    await _saveCheckpoint(force: true);
   }
 
   Future<void> _restart() async {
@@ -1049,7 +1170,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   }
 
   Future<void> _initCamera({bool changeLens = false}) async {
-    if (_cameraBusy || _recording) return;
+    if (!_foreground || _permissionSetupRunning || _cameraBusy || _recording) return;
     setState(() { _cameraBusy = true; _cameraError = null; });
     try {
       if (_cameras.isEmpty) _cameras = await availableCameras();
@@ -1073,7 +1194,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       // Crucial: somente SharedAudioCapture abre o microfone.
       final next = CameraController(selected, ResolutionPreset.high, enableAudio: false);
       await next.initialize();
-      if (!mounted) { await next.dispose(); return; }
+      if (!mounted || !_foreground) { await next.dispose(); return; }
       setState(() => _camera = next);
     } catch (e) {
       if (mounted) setState(() => _cameraError = 'Câmera indisponível: $e');
@@ -1083,6 +1204,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   }
 
   Future<void> _startRecording() async {
+    if (!_foreground || _permissionSetupRunning || _backgroundPause != null) return;
     if (_remoteSavingScript) throw StateError('Aguarde o salvamento do roteiro.');
     if (_recordingBusy || _recording) return;
     if (_mode != PrompterMode.camera || _camera?.value.isInitialized != true) {
@@ -1255,7 +1377,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build41_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build42_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1264,8 +1386,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       await SharePlus.instance.share(ShareParams(
         files: files,
         text: files.length == 1
-            ? 'Diagnóstico FlowText Build 41 (JSON)'
-            : 'Diagnóstico FlowText Build 41 (JSON + áudio PCM original)',
+            ? 'Diagnóstico FlowText Build 42 (JSON)'
+            : 'Diagnóstico FlowText Build 42 (JSON + áudio PCM original)',
       ));
     } catch (e) {
       if (mounted) _notice('Falha ao exportar diagnóstico: $e');
@@ -1437,8 +1559,10 @@ class _TeleprompterPageState extends State<TeleprompterPage>
             if (_mode == PrompterMode.camera)
               Container(color: Colors.black.withValues(alpha: .34)),
             if (_mode == PrompterMode.camera && !cameraReady)
-              Center(child: Text(_cameraError ?? 'Preparando câmera...',
-                  textAlign: TextAlign.center)),
+              Center(child: TextButton(
+                onPressed: _cameraBusy ? null : () => _initCamera(),
+                child: Text(_cameraError ?? 'Ativar câmera', textAlign: TextAlign.center),
+              )),
             Transform.flip(
               flipX: _mirror,
               child: NotificationListener<ScrollNotification>(
@@ -1718,34 +1842,74 @@ class _TeleprompterPageState extends State<TeleprompterPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // O MVP é concebido para uso em primeiro plano. Não inicia gravação
-    // ou reconhecimento a partir do segundo plano.
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) _capture.invalidateMicPermission();
+    voiceTrace.add('app_lifecycle', {'state': state.name, 'focus': _focusIndex,
+      'highlight': _highlightIndex, 'playing': _playing, 'recording': _recording});
     _syncScreenAwake();
-    if (state == AppLifecycleState.paused) {
-      // Mark the cache unavailable synchronously, then release when ready.
-      unawaited(_capture.releasePreparedVoice(reason: 'background').catchError((Object _) {}));
-      if (_recording) {
-        _stopRecording().catchError((Object _) {});
-      } else {
-        _pause().catchError((Object _) {});
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      unawaited(_saveCheckpoint(force: true));
+    }
+    if (state == AppLifecycleState.paused && _backgroundPause == null) {
+      // A permissão do sistema pode levar a Activity ao background. Não
+      // reinicialize uma sessão ainda inexistente durante o onboarding.
+      final pending = _suspendForBackground();
+      _backgroundPause = pending;
+      unawaited(pending.whenComplete(() {
+        if (identical(_backgroundPause, pending)) _backgroundPause = null;
+        if (mounted && _foreground) unawaited(_resumeForeground());
+      }));
+    } else if (state == AppLifecycleState.resumed && _backgroundPause == null) {
+      unawaited(_resumeForeground());
+    }
+  }
+
+  Future<void> _suspendForBackground() async {
+    try {
+      _resumeCameraPreview = _camera?.value.isInitialized == true;
+      await _capture.releasePreparedVoice(reason: 'background');
+      if (_recording) { await _stopRecording(); }
+      else if (_playing || _playPending || _capture.running) { await _pause(); }
+      if (!_recording) {
+        final camera = _camera;
+        _camera = null;
+        await camera?.dispose();
       }
-    } else if (state == AppLifecycleState.resumed && _scriptLoaded &&
-        _scrollMode == ScrollMode.voice && !_playing && !_playPending && !_recording) {
+      await _saveCheckpoint(force: true);
+    } catch (e) {
+      voiceTrace.add('background_suspend_error', {'message': '$e'});
+      await _saveCheckpoint(force: true);
+    }
+  }
+
+  Future<void> _resumeForeground() async {
+    if (!mounted || !_foreground || !_scriptLoaded) return;
+    if (_fullScreen) {
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky).catchError((Object _) {}));
+    }
+    if (_scrollMode == ScrollMode.voice && !_playing && !_playPending && !_recording) {
       unawaited(_capture.prepareVoice());
     }
+    if (_resumeCameraPreview && _mode == PrompterMode.camera && !_permissionSetupRunning) {
+      _resumeCameraPreview = false;
+      await _initCamera();
+    }
+    if (mounted) setState(() {});
   }
 
   @override
   void didHaveMemoryPressure() {
     // Never interrupt an active recognition or recording for an idle cache.
+    voiceTrace.add('app_memory_pressure', {'focus': _focusIndex, 'highlight': _highlightIndex});
+    unawaited(_saveCheckpoint(force: true));
     unawaited(_capture.releasePreparedVoice(reason: 'memory_pressure').catchError((Object _) {}));
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _checkpointTimer?.cancel();
     _foreground = false;
     _capture.invalidateMicPermission();
     _fullScreen = false;

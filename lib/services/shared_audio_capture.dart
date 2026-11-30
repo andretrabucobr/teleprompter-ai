@@ -12,6 +12,7 @@ import '../core/asr_word_timing.dart';
 import 'streaming_asr_worker.dart';
 import 'whisper_asr_worker.dart';
 import 'warm_voice_cache.dart';
+import 'android_permissions.dart';
 
 class CapturedAudio {
   const CapturedAudio({
@@ -220,11 +221,13 @@ class SharedAudioCapture {
       // A API nativa continua impondo RECORD_AUDIO ao iniciar a captura.
       // Não reutilize negativas nem grants antigos ou de outro foreground.
       // Se a autorização mudou, startStream falha e o cache é invalidado.
-      final reusedGrant = Platform.isAndroid && _hasRecentMicGrant;
+      final native = await AndroidPermissions.status();
+      final reusedGrant = native?['microphone'] == true;
       final permitted = reusedGrant || await recorder.hasPermission();
       voiceTrace.add('mic_permission_check_end', {
         'elapsed_ms': permissionClock.elapsedMilliseconds,
         'granted': permitted, 'preflight_reused': reusedGrant,
+        'native_permission_status': native != null,
       });
       if (permitted && Platform.isAndroid) _permissionGrantedAt = DateTime.now();
       if (!permitted) {

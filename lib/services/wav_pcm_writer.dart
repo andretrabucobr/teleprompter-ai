@@ -37,6 +37,45 @@ class WavPcmWriter {
     _dataBytes += copy.lengthInBytes;
   }
 
+  /// Flush a valid header without closing or losing the append position.
+  Future<void> checkpoint() {
+    if (_closed) return _writes;
+    final length = _dataBytes;
+    _writes = _writes.then((_) async {
+      await _handle.setPosition(0);
+      await _handle.writeFrom(header(length, sampleRate));
+      await _handle.setPosition(headerSize + length);
+      await _handle.flush();
+    });
+    return _writes;
+  }
+
+  /// Restore only the PCM range referenced by the committed JSON checkpoint.
+  /// Copy to a sibling file first so a failed recovery leaves the original intact.
+  static Future<WavPcmWriter> resumeCheckpoint(String path, int sampleCount,
+      {int sampleRate = 16000}) async {
+    final source = File(path);
+    final bytes = await source.readAsBytes();
+    final length = sampleCount * 2;
+    if (length < 0 || bytes.length < headerSize + length) {
+      throw const FileSystemException('Checkpoint de áudio incompleto');
+    }
+    final temporary = File('$path.resume');
+    final handle = await temporary.open(mode: FileMode.write);
+    try {
+      await handle.writeFrom(header(length, sampleRate));
+      await handle.writeFrom(bytes, headerSize, headerSize + length);
+      await handle.flush();
+      await temporary.rename(path);
+      final writer = WavPcmWriter._(path, sampleRate, handle);
+      writer._dataBytes = length;
+      return writer;
+    } catch (_) {
+      await handle.close();
+      rethrow;
+    }
+  }
+
   Future<String> close() => _closing ??= _closeInternal();
 
   Future<String> _closeInternal() async {

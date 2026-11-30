@@ -79,3 +79,7 @@ Veja [notas](docs/BETA_2_BUILD_40.md). Build 39 preservada; rolagem e alinhador 
 ## Build 41 — continuidade do alinhamento
 
 Veja [notas](docs/BETA_2_BUILD_41.md). Decodificador da Build 40 mantido, replays de trechos reais 38–40 e pré-verificação opcional de permissão Android.
+
+## Build 42 — estabilidade e recuperação de sessão
+
+Veja [notas](docs/BETA_2_BUILD_42.md). Android singleTask, checkpoints privados de sessão e diagnóstico e permissões iniciais.

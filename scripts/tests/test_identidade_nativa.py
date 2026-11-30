@@ -57,6 +57,11 @@ class IdentidadeNativaTests(unittest.TestCase):
         android_label = '{http://schemas.android.com/apk/res/android}label'
         app = ET.parse(main / 'AndroidManifest.xml').getroot().find('application')
         self.assertEqual(app.attrib[android_label], 'Oitosete FlowText')
+        main_activity = app.find('activity')
+        self.assertEqual(main_activity.attrib['{http://schemas.android.com/apk/res/android}launchMode'], 'singleTask')
+        self.assertNotIn('{http://schemas.android.com/apk/res/android}taskAffinity', main_activity.attrib)
+        self.assertIn('flowtext/permissions', activity.read_text())
+        self.assertIn('onNewIntent', activity.read_text())
         self.assertIn('minSdk = 24', gradle.read_text())
         self.assertEqual(gradle.read_text().count('org.jmdns:jmdns:3.5.10'), 1)
         self.assertIn('package com.example.teleprompter_ai', activity.read_text())

@@ -57,8 +57,8 @@ class VoiceTrace {
 
     if (recordAudio) {
       final dir = await getTemporaryDirectory();
-      final folder = await Directory('${dir.path}/flowtext_build37').create(recursive: true);
-      _audioPath = '${folder.path}/flowtext_build37_audio.wav';
+      final folder = await Directory('${dir.path}/flowtext_build38').create(recursive: true);
+      _audioPath = '${folder.path}/flowtext_build38_audio.wav';
       try {
         if (await File(_audioPath!).exists()) await File(_audioPath!).delete();
         _audioWriter = await WavPcmWriter.open(_audioPath!, sampleRate: _sampleRate);
@@ -71,7 +71,7 @@ class VoiceTrace {
 
     enabled = true;
     add('trace_start', {
-      'build': '0.10.0+37',
+      'build': '0.10.0+38',
       'os': Platform.operatingSystem,
       'os_version': Platform.operatingSystemVersion,
       'logical_processors': Platform.numberOfProcessors,
@@ -180,7 +180,7 @@ class VoiceTrace {
             'sample_count': _audioSamples,
             'duration_ms': _audioSamples * 1000 / _sampleRate,
             'truncated': _audioTruncated,
-            'file': 'flowtext_build37_audio.wav',
+            'file': 'flowtext_build38_audio.wav',
           });
         }
       } catch (e) {
@@ -200,12 +200,12 @@ class VoiceTrace {
 
   String exportJson() => const JsonEncoder.withIndent('  ').convert({
     'schema': 1,
-    'build': '0.10.0+37',
+    'build': '0.10.0+38',
     'started_utc': _startedAt,
     'timeline_origin_us': _originUs,
     'dropped_events': _dropped,
     'audio': _audioPath == null ? null : {
-      'file': 'flowtext_build37_audio.wav',
+      'file': 'flowtext_build38_audio.wav',
       'format': 'PCM16 mono 16000 Hz',
       'sample_count': _audioSamples,
       'duration_ms': _audioSamples * 1000 / _sampleRate,

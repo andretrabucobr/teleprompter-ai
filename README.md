@@ -63,3 +63,7 @@ A validação desta versão requer `flutter analyze`, `flutter test` e teste em 
 ## Build 37 — rolagem suave por voz
 
 Veja [notas e limites](docs/BETA_2_BUILD_37.md). Nemotron 320 ms; destaque imediato, interpolação visual até a linha reconhecida, VAD adaptativo revisado e exportações 37.
+
+## Build 38 — continuidade e refinamento da rolagem
+
+Veja [notas](docs/BETA_2_BUILD_38.md). Nemotron 320 ms preservado.

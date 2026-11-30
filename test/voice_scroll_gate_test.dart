@@ -106,4 +106,18 @@ void main() {
     expect(gate.decide(hasActivityDetector: false, at: t0),
         VoiceScrollDecision.advance);
   });
+  test('final cumulativa completa parcial durante pausa sem rolar', () {
+    final gate = VoiceScrollGate();
+    gate.onSpeechActivity(true, at: t0);
+    gate.onSpeechActivity(false, at: t0);
+    final partial = gate.decide(hasActivityDetector: true, at: t0.add(const Duration(milliseconds: 20)));
+    expect(partial, VoiceScrollDecision.highlightOnly);
+    gate.onConfirmed(partial);
+    final finalResult = gate.decide(hasActivityDetector: true, isFinal: true, at: t0.add(const Duration(milliseconds: 1140)));
+    expect(finalResult, VoiceScrollDecision.highlightOnly);
+    gate.onFinal(finalResult);
+    expect(gate.decide(hasActivityDetector: true, isFinal: true, at: t0.add(const Duration(milliseconds: 1200))), VoiceScrollDecision.ignore);
+    expect(gate.isSpeaking, isFalse);
+  });
+
 }

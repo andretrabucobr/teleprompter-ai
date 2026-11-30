@@ -168,6 +168,7 @@ class SharedAudioCapture {
         voiceTrace.add('asr_cache_take_end', {'elapsed_ms': wait.elapsedMilliseconds, 'reused': cached != null});
         if (cached != null) {
           try {
+            await cached.warmBeforeResume();
             cached.resume();
             _recognizer = cached;
             recognizerName = 'Streaming pt-BR';

@@ -443,7 +443,15 @@ class ContextualScriptTracker {
         tied = true;
       }
     }
-    return tied ? null : best;
+    if (!tied) return best;
+    // No fluxo monotônico, uma repetição a até três palavras de distância
+    // pode ser ancorada com três palavras exatas. Uma ocorrência distante
+    // ou um prefixo curto continua ambíguo. Releitura mantém regra antiga.
+    if (!allowRewind && best != null && bestCount >= 3 &&
+        best - _confirmed <= 3) {
+      return best;
+    }
+    return null;
   }
 
   int? _recover(List<String> heard, bool allowRewind) {

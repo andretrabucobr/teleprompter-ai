@@ -19,4 +19,13 @@ void main() {
     expect(b-a, lessThanOrEqualTo(400*1.6/60 + .00001));
     expect(VoiceScrollMotion.step(current: 300, target: 300, seconds: 1/60, viewport: 400), 300);
   });
+  test('rolagem chega perto da linha em menos de meio segundo', () {
+    var position = 0.0;
+    for (var i = 0; i < 30; i++) {
+      position = VoiceScrollMotion.step(current: position, target: 54, seconds: 1/60, viewport: 400);
+    }
+    expect(position, greaterThan(51));
+    expect(position, lessThanOrEqualTo(54));
+  });
+
 }

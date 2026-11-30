@@ -451,6 +451,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       hasActivityDetector: !_speech.running,
       initialSpeechEvidence: initialEvidence,
       allowFirstLateHighlight: allowFirstLateHighlight,
+      isFinal: streaming && isFinal,
     );
     if (voiceTrace.enabled) voiceTrace.add('gate', {'decision': decision.name, 'speaking': _voiceScrollGate.isSpeaking, 'recent_pcm': initialEvidence, 'confirmed': _activeIndex, 'focus': _focusIndex, 'highlight': _highlightIndex});
     if (decision == VoiceScrollDecision.ignore) {
@@ -489,6 +490,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     // Não reproduza palavras antigas em frames artificiais; a rolagem é
     // interpolada independentemente e nunca alimenta o cursor de leitura.
     final update = fullUpdate;
+    if (streaming && isFinal) _voiceScrollGate.onFinal(decision);
     if (voiceTrace.enabled && timedMatches.isNotEmpty) {
       voiceTrace.add('timed_script_matches', {
         'indices': timedMatches.map((match) => match.index).toList(),
@@ -1247,7 +1249,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build37_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build38_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1256,8 +1258,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       await SharePlus.instance.share(ShareParams(
         files: files,
         text: files.length == 1
-            ? 'Diagnóstico FlowText Build 37 (JSON)'
-            : 'Diagnóstico FlowText Build 37 (JSON + áudio PCM original)',
+            ? 'Diagnóstico FlowText Build 38 (JSON)'
+            : 'Diagnóstico FlowText Build 38 (JSON + áudio PCM original)',
       ));
     } catch (e) {
       if (mounted) _notice('Falha ao exportar diagnóstico: $e');

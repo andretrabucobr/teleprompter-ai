@@ -149,13 +149,14 @@ class StreamingAsrWorker implements AsrWorker {
   final void Function(String text, bool isFinal, List<AsrWordTiming> words, double audioEndMs)? onTimedTranscript;
 
   final PcmFrameAccumulator _frames = PcmFrameAccumulator(frameBytes: 1600); // 50 ms: menor overhead de mensagens
-  final SpeechActivityGate _gate = SpeechActivityGate(minimumSpeechFrames: 2);
+  final SpeechActivityGate _gate = SpeechActivityGate(minimumSpeechFrames: 2, silenceHangoverFrames: 22);
   bool get hasRecentSpeechEvidence => _running && _following && _gate.hasRecentSpeechEvidence;
   ReceivePort? _events;
   StreamSubscription<dynamic>? _subscription;
   Isolate? _isolate;
   SendPort? _commands;
   Completer<void>? _stopCompleted;
+  Completer<void>? _idleWarmCompleted;
   bool _running = false;
   bool _following = false;
   bool _speaking = false;
@@ -286,6 +287,15 @@ class StreamingAsrWorker implements AsrWorker {
           voiceTrace.add('asr_error', {'message': details});
           onStatus('Erro no streaming: $details');
           if (!ready.isCompleted) ready.completeError(StateError(details));
+        case 'idle_warm_ready':
+          final pending = _idleWarmCompleted;
+          if (pending != null && !pending.isCompleted) {
+            if (event['error'] != null) {
+              pending.completeError(StateError('${event['error']}'));
+            } else {
+              pending.complete();
+            }
+          }
         case 'stopped':
           if (_stopCompleted != null && !_stopCompleted!.isCompleted) {
             _stopCompleted!.complete();
@@ -391,6 +401,22 @@ class StreamingAsrWorker implements AsrWorker {
     _commands?.send(<String, Object>{'type': 'reset', 'epoch': _epoch});
   }
 
+  /// Reativa as kernels depois de uma longa espera no cache, sem usar PCM real.
+  /// A sessão de reconhecimento permanece separada e o microfone fechado.
+  Future<void> warmBeforeResume() async {
+    if (!_running || _following || _commands == null) return;
+    final clock = Stopwatch()..start();
+    final pending = Completer<void>();
+    _idleWarmCompleted = pending;
+    try {
+      _commands!.send({'type': 'warm_idle'});
+      await pending.future.timeout(const Duration(seconds: 8));
+      voiceTrace.add('asr_idle_warm_ready', {'elapsed_ms': clock.elapsedMilliseconds});
+    } finally {
+      _idleWarmCompleted = null;
+    }
+  }
+
   @override
   void resume() {
     if (!_running) throw StateError('Streaming não inicializado.');
@@ -403,6 +429,7 @@ class StreamingAsrWorker implements AsrWorker {
 
   void _resetPcm() {
     voiceTrace.add('asr_reset', {'epoch': _epoch, 'metrics': metrics});
+    _clock..reset()..start();
     _frames.reset();
     _gate.reset();
     _captureBytes = 0;
@@ -497,6 +524,23 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
       if (event['type'] == 'stop') {
         events.send({'type': 'stopped'});
         break;
+      }
+      if (event['type'] == 'warm_idle') {
+        final idleStream = recognizer.createStream();
+        try {
+          idleStream.setOption(key: 'language', value: 'pt-BR');
+          idleStream.acceptWaveform(samples: Float32List(16000), sampleRate: 16000);
+          var steps = 0;
+          while (recognizer.isReady(idleStream) && steps++ < 8) {
+            recognizer.decode(idleStream);
+          }
+          events.send({'type': 'idle_warm_ready'});
+        } catch (error) {
+          events.send({'type': 'idle_warm_ready', 'error': '$error'});
+        } finally {
+          idleStream.free();
+        }
+        continue;
       }
       if (event['type'] == 'reset') {
         recognizer.reset(stream);

@@ -13,6 +13,8 @@ class VoiceScrollGate {
 
   final Duration trailingHighlightWindow;
   final Duration initialHighlightWindow;
+  static const Duration finalHighlightWindow = Duration(milliseconds: 1800);
+  bool _usedTrailingFinal = false;
   bool _speaking = false;
   DateTime? _lastStoppedAt;
   bool _hasSpoken = false;
@@ -26,6 +28,7 @@ class VoiceScrollGate {
       if (!_speaking) {
         _lastStoppedAt = null;
         _usedTrailingHighlight = false;
+        _usedTrailingFinal = false;
       }
       _speaking = true;
       _hasSpoken = true;
@@ -43,6 +46,7 @@ class VoiceScrollGate {
     required bool hasActivityDetector,
     bool initialSpeechEvidence = false,
     bool allowFirstLateHighlight = false,
+    bool isFinal = false,
     DateTime? at,
   }) {
     if (!hasActivityDetector) return VoiceScrollDecision.advance;
@@ -50,11 +54,17 @@ class VoiceScrollGate {
     // A primeira hipótese alinhada não precisa esperar o VAD estabilizar.
     // Continua sem mover a tela; o chamador exige coincidência adjacente.
     if (initialSpeechEvidence && !_usedTrailingHighlight) return VoiceScrollDecision.highlightOnly;
-    if (!_hasSpoken || _usedTrailingHighlight || _lastStoppedAt == null) {
+    if (!_hasSpoken || _lastStoppedAt == null) {
       return VoiceScrollDecision.ignore;
     }
     final delay = (at ?? DateTime.now()).difference(_lastStoppedAt!);
     if (delay.isNegative) return VoiceScrollDecision.ignore;
+    // Uma hipótese final cumulativa pode completar a parcial já mostrada.
+    // Nunca autoriza rolagem, nem resultados finais repetidos nesta pausa.
+    if (isFinal && !_usedTrailingFinal && delay <= finalHighlightWindow) {
+      return VoiceScrollDecision.highlightOnly;
+    }
+    if (_usedTrailingHighlight) return VoiceScrollDecision.ignore;
     if (allowFirstLateHighlight && delay <= initialHighlightWindow) {
       // A primeira hipótese pode demorar dezenas de segundos no dispositivo.
       // Aceita apenas um destaque contextual; a tela continua congelada.
@@ -69,6 +79,10 @@ class VoiceScrollGate {
   }
 
   /// Call only if a different word was actually confirmed by the aligner.
+  void onFinal(VoiceScrollDecision decision) {
+    if (decision == VoiceScrollDecision.highlightOnly) _usedTrailingFinal = true;
+  }
+
   void onConfirmed(VoiceScrollDecision decision) {
     if (decision == VoiceScrollDecision.highlightOnly) {
       _usedTrailingHighlight = true;
@@ -80,5 +94,6 @@ class VoiceScrollGate {
     _lastStoppedAt = null;
     _hasSpoken = false;
     _usedTrailingHighlight = false;
+    _usedTrailingFinal = false;
   }
 }

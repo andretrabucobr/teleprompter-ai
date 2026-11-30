@@ -205,4 +205,21 @@ void main() {
     expect(t.accept('duas salas pe ce eme e a esse erre', isFinal: true).confirmed, 4);
   });
 
+  test('Build37: repetição próxima após duas palavras omitidas', () {
+    final t = ContextualScriptTracker(
+      'Não vou repetir o início A ideia é simples mas precisa funcionar de forma precisa A ideia é simples mas precisa funcionar de forma precisa',
+      anchor: 2, highlight: 2,
+    );
+    List<AsrWordTiming> timed(String text) => text.split(' ').map((w) =>
+      AsrWordTiming(text: w, startSeconds: 0, endSeconds: .1, tokenCount: 1)).toList();
+    expect(t.acceptTimedWords(timed('A ideia'), isFinal: false, allowRewind: false).state.highlight, 2);
+    expect(t.acceptTimedWords(timed('A ideia é'), isFinal: false, allowRewind: false).state.highlight, 7);
+    expect(t.acceptTimedWords(timed('A ideia é simples mas precisa funcionar de forma simples'), isFinal: true, allowRewind: false).state.confirmed, 13);
+    expect(t.acceptTimedWords(timed('A ideia é simples'), isFinal: false, allowRewind: false).state.highlight, 18);
+  });
+  test('repetição distante não permite salto ambíguo mesmo com três palavras', () {
+    final t = ContextualScriptTracker('um dois tres quatro cinco seis A ideia é simples A ideia é simples', anchor: 0, highlight: 0);
+    expect(t.accept('A ideia é', isFinal: false, allowRewind: false).highlight, 0);
+  });
+
 }

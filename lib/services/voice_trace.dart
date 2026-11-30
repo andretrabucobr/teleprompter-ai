@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:developer' show Timeline;
@@ -20,6 +19,7 @@ class VoiceTrace {
   Future<void>? _saving;
   int _lastSavedCount = -1;
   int _captureSequence = 0;
+  bool _finalizing = false;
 
   Future<Directory> _folder() => _folderFuture ??= () async {
     final base = _directory ?? await getApplicationSupportDirectory();
@@ -29,16 +29,21 @@ class VoiceTrace {
   /// Periodic checkpoint in private storage. The JSON is published only
   /// after the corresponding WAV bytes and header have been flushed.
   Future<void> checkpoint({bool force = false}) async {
-    if (!hasData) return;
-    if (_saving != null) {
+    if (!hasData || _finalizing) return;
+    // Multiple lifecycle events can arrive together. Recheck ownership
+    // after every await so only one writer can touch checkpoint.json.tmp.
+    while (_saving != null) {
       if (!force) return;
-      await _saving;
+      final previous = _saving!;
+      try { await previous; } catch (_) { /* retry below */ }
+      if (identical(_saving, previous)) _saving = null;
     }
-    if (!force && _lastSavedCount == count + _dropped) return;
+    if (_finalizing || (!force && _lastSavedCount == count + _dropped)) return;
     final savedCount = count + _dropped;
     final snapshot = _exportData();
     snapshot['active'] = enabled;
     snapshot['capture_sequence'] = _captureSequence;
+    snapshot['capture_active'] = _captureSession;
     final writer = _audioWriter;
     final flush = writer?.checkpoint();
     final pending = () async {
@@ -67,8 +72,9 @@ class VoiceTrace {
     final events = (data['events'] as List).cast<Map<String, dynamic>>();
     if (events.isEmpty) return false;
     _startedAt = data['started_utc'] as String?;
-    _events.addAll(events.take(capacity));
-    _dropped = (data['dropped_events'] as int?) ?? 0;
+    final overflow = events.length > capacity ? events.length - capacity : 0;
+    _events.addAll(events.skip(overflow));
+    _dropped = ((data['dropped_events'] as int?) ?? 0) + overflow;
     final lastTime = (_events.last['t_us'] as num).toInt();
     _originUs = Timeline.now - lastTime - 1;
     _captureSequence = (data['capture_sequence'] as int?) ?? 0;
@@ -95,6 +101,14 @@ class VoiceTrace {
     enabled = active;
     recordAudio = active && _audioWriter != null;
     if (enabled) {
+      final interruptedCapture = data['capture_active'] as int? ?? 0;
+      if (interruptedCapture > 0) {
+        add('mic_capture_stop', {
+          'capture_session': interruptedCapture,
+          'reason': 'process_recovered',
+          'audio_sample_end': _audioSamples,
+        });
+      }
       add('trace_recovered', {'clock_discontinuity': true,
         'audio_sample_start': _audioSamples, 'capture_sequence': _captureSequence,
         'audio_available': _audioPath != null});
@@ -128,7 +142,11 @@ class VoiceTrace {
     if (enabled || _audioWriter != null) {
       throw StateError('Diagnóstico já está ativo.');
     }
-    if (_saving != null) await _saving;
+    while (_saving != null) {
+      final previous = _saving!;
+      try { await previous; } catch (_) { /* new trace can still start */ }
+      if (identical(_saving, previous)) _saving = null;
+    }
     final folder = await _folder();
     final old = File('${folder.path}/checkpoint.json');
     if (await old.exists()) await old.delete();
@@ -258,8 +276,13 @@ class VoiceTrace {
   }
 
   Future<void> stop() async {
-    if (!enabled && _audioWriter == null) return;
-    if (_saving != null) await _saving;
+    if (_finalizing || (!enabled && _audioWriter == null)) return;
+    _finalizing = true;
+    while (_saving != null) {
+      final previous = _saving!;
+      try { await previous; } catch (_) { /* still finalize local audio */ }
+      if (identical(_saving, previous)) _saving = null;
+    }
     if (_captureSession != 0) endMicCapture(reason: 'diagnostic_finished');
     final writer = _audioWriter;
     _audioWriter = null;
@@ -291,6 +314,7 @@ class VoiceTrace {
     });
     enabled = false;
     recordAudio = false;
+    _finalizing = false;
     await checkpoint(force: true);
   }
 

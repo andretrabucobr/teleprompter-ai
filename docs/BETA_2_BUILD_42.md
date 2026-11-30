@@ -8,3 +8,5 @@
 - Background pausa ASR, tenta finalizar vídeo, libera câmera/cache; ao voltar, reativa apenas preview de câmera previamente escolhido na mesma instância. Após morte do processo, câmera precisa ser reativada manualmente. Não promete salvar vídeo interrompido por kill forçado.
 - Testes de persistência e WAV, teste nativo de manifesto, replays anteriores mantidos. Medir impacto de checkpoints no S6 Lite.
 - Laboratório ASR completo, VAD neural e reconexão remota após morte do processo reservados para versões posteriores.
+
+- Requisições concorrentes de checkpoint são serializadas; remoção da antiga consulta de permissão via gravador extra. Teste adicional simula recuperação de diagnóstico ativo e continuação do PCM.

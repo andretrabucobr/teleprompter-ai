@@ -51,9 +51,6 @@ class SharedAudioCapture {
   bool _preloadAllowed = true;
   Future<void>? _starting;
   Future<void>? _preparing;
-  Future<void>? _permissionProbe;
-  DateTime? _permissionGrantedAt;
-  int _permissionProbeEpoch = 0;
   Future<CapturedAudio?>? _stopping;
   bool _active = false;
   bool _transcribing = false;
@@ -101,9 +98,6 @@ class SharedAudioCapture {
   Future<void> prepareVoice() async {
     _preloadAllowed = true;
     if (_active || _starting != null) return;
-    // Consulta silenciosa de permissão já concedida, sem solicitar acesso
-    // nem abrir o microfone. Paralela à carga do modelo.
-    if (Platform.isAndroid) unawaited(_prepareMicPermission());
     if (_preparing != null) return _preparing!;
     final pending = _prepareVoiceInternal();
     _preparing = pending;
@@ -124,50 +118,6 @@ class SharedAudioCapture {
     } catch (e) {
       voiceTrace.add('asr_preload_error', {'message': '$e'});
     }
-  }
-
-  bool get _hasRecentMicGrant {
-    final checked = _permissionGrantedAt;
-    if (checked == null) return false;
-    final age = DateTime.now().difference(checked);
-    return !age.isNegative && age <= const Duration(seconds: 15);
-  }
-
-  Future<void> _prepareMicPermission() async {
-    if (_hasRecentMicGrant || _permissionProbe != null) return;
-    final epoch = _permissionProbeEpoch;
-    final pending = _probeMicPermission(epoch);
-    _permissionProbe = pending;
-    try {
-      await pending;
-    } finally {
-      if (identical(_permissionProbe, pending)) _permissionProbe = null;
-    }
-  }
-
-  Future<void> _probeMicPermission(int epoch) async {
-    AudioRecorder? probe;
-    final clock = Stopwatch()..start();
-    try {
-      probe = AudioRecorder();
-      final granted = await probe.hasPermission(request: false);
-      if (granted && epoch == _permissionProbeEpoch) {
-        _permissionGrantedAt = DateTime.now();
-      }
-      voiceTrace.add('mic_permission_preflight', {
-        'elapsed_ms': clock.elapsedMilliseconds, 'granted': granted,
-        'request': false, 'valid_epoch': epoch == _permissionProbeEpoch,
-      });
-    } catch (e) {
-      voiceTrace.add('mic_permission_preflight_error', {'message': '$e'});
-    } finally {
-      try { await probe?.dispose(); } catch (_) { /* optional probe */ }
-    }
-  }
-
-  void invalidateMicPermission() {
-    _permissionGrantedAt = null;
-    _permissionProbeEpoch++;
   }
 
   Future<void> releasePreparedVoice({String reason = 'unspecified'}) async {
@@ -218,9 +168,8 @@ class SharedAudioCapture {
       _recorder = recorder;
       final permissionClock = Stopwatch()..start();
       voiceTrace.add('mic_permission_check_start');
-      // A API nativa continua impondo RECORD_AUDIO ao iniciar a captura.
-      // Não reutilize negativas nem grants antigos ou de outro foreground.
-      // Se a autorização mudou, startStream falha e o cache é invalidado.
+      // Consulta o estado atual do Android, sem criar recorder extra ou
+      // reutilizar autorização antiga. startStream continua sujeito ao SO.
       final native = await AndroidPermissions.status();
       final reusedGrant = native?['microphone'] == true;
       final permitted = reusedGrant || await recorder.hasPermission();
@@ -229,7 +178,6 @@ class SharedAudioCapture {
         'granted': permitted, 'preflight_reused': reusedGrant,
         'native_permission_status': native != null,
       });
-      if (permitted && Platform.isAndroid) _permissionGrantedAt = DateTime.now();
       if (!permitted) {
         throw StateError('É necessária a permissão de microfone.');
       }
@@ -335,7 +283,6 @@ class SharedAudioCapture {
   }
 
   Future<void> _cleanupFailedStart() async {
-    invalidateMicPermission();
     voiceTrace.endMicCapture(reason: 'start_failed');
     try { await _recorder?.stop(); } catch (_) { /* ainda não iniciado */ }
     try { await _subscription?.cancel(); } catch (_) { /* já encerrado */ }

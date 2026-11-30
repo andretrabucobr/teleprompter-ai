@@ -290,7 +290,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
           if (savedVideos.isNotEmpty) _latestVideo = savedVideos.first;
           if (savedSession != null) _restoreSession(savedSession);
         });
-        if (recoveredDiagnostic || (savedSession != null && _highlightIndex >= 0)) {
+        if ((recoveredDiagnostic && voiceTrace.enabled) || (savedSession != null && _highlightIndex >= 0)) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) _notice('Sessão recuperada. Pressione Play para continuar.');
           });
@@ -1220,8 +1220,12 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       if (!_playing && _scrollMode == ScrollMode.voice) {
         await _play();
       }
+      if (!_foreground) throw StateError('Aplicativo em segundo plano.');
       await _capture.start(followVoice: _scrollMode == ScrollMode.voice);
       if (!_playing) await _play();
+      if (!_foreground || _camera?.value.isInitialized != true) {
+        throw StateError('Gravação interrompida ao minimizar.');
+      }
       final startBefore = _capture.sampleCount;
       await _camera!.startVideoRecording();
       // Estimativa entre chamada/retorno, não timestamps nativos exatos.
@@ -1843,7 +1847,6 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground) _capture.invalidateMicPermission();
     voiceTrace.add('app_lifecycle', {'state': state.name, 'focus': _focusIndex,
       'highlight': _highlightIndex, 'playing': _playing, 'recording': _recording});
     _syncScreenAwake();
@@ -1868,9 +1871,17 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   Future<void> _suspendForBackground() async {
     try {
       _resumeCameraPreview = _camera?.value.isInitialized == true;
-      await _capture.releasePreparedVoice(reason: 'background');
+      // Cancel playback before waiting for idle-model disposal.
+      final release = _capture.releasePreparedVoice(reason: 'background');
       if (_recording) { await _stopRecording(); }
       else if (_playing || _playPending || _capture.running) { await _pause(); }
+      await release;
+      if (_scrollMode == ScrollMode.voice && _highlightIndex > _activeIndex) {
+        _activeIndex = _highlightIndex;
+        _readingCursor.seek(_activeIndex);
+        _tracker = ContextualScriptTracker(_script.text,
+          anchor: _activeIndex, highlight: _highlightIndex);
+      }
       if (!_recording) {
         final camera = _camera;
         _camera = null;
@@ -1911,7 +1922,6 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     WidgetsBinding.instance.removeObserver(this);
     _checkpointTimer?.cancel();
     _foreground = false;
-    _capture.invalidateMicPermission();
     _fullScreen = false;
     _playing = false;
     _recording = false;

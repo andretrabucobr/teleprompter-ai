@@ -805,6 +805,11 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _pendingVoiceActivity = false;
     if (mounted) setState(() {});
     final generation = ++_playGeneration;
+    // Reprepare em paralelo à checagem de permissão após liberação por
+    // memória, apenas quando o usuário solicitou Play em primeiro plano.
+    if (_foreground && _scrollMode == ScrollMode.voice && !_capture.running && !_capture.voicePrepared) {
+      unawaited(_capture.prepareVoice());
+    }
     try {
       if (_matcher.words.isEmpty) {
         throw StateError('Escreva um roteiro para começar.');
@@ -1250,7 +1255,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build39_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build40_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1259,8 +1264,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       await SharePlus.instance.share(ShareParams(
         files: files,
         text: files.length == 1
-            ? 'Diagnóstico FlowText Build 39 (JSON)'
-            : 'Diagnóstico FlowText Build 39 (JSON + áudio PCM original)',
+            ? 'Diagnóstico FlowText Build 40 (JSON)'
+            : 'Diagnóstico FlowText Build 40 (JSON + áudio PCM original)',
       ));
     } catch (e) {
       if (mounted) _notice('Falha ao exportar diagnóstico: $e');

@@ -1,4 +1,4 @@
-name: Oitosete FlowText 0.10.0 — Build 39
+name: Oitosete FlowText 0.10.0 — Build 40
 
 # Execute manualmente para controlar uso de minutos e downloads grandes.
 on:

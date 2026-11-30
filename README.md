@@ -71,3 +71,7 @@ Veja [notas](docs/BETA_2_BUILD_38.md). Nemotron 320 ms preservado.
 ## Build 39 — consistência do cursor
 
 Veja [notas](docs/BETA_2_BUILD_39.md). Rolagem da Build 38 preservada; novos testes de alinhamento e VAD.
+
+## Build 40 — experimento de reconhecimento acústico
+
+Veja [notas](docs/BETA_2_BUILD_40.md). Build 39 preservada; rolagem e alinhador sem alterações.

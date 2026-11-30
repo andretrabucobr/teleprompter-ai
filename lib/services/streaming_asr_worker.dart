@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:developer' show Timeline;
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
@@ -10,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import '../core/asr_word_timing.dart';
+import '../core/asr_endpoint_guard.dart';
 import '../core/pcm_frame_accumulator.dart';
 import '../core/speech_activity_gate.dart';
 import 'asr_worker.dart';
@@ -212,7 +214,10 @@ class StreamingAsrWorker implements AsrWorker {
           _startupMs = startup.elapsedMilliseconds;
           _warmupMs = event['warmupMs'] as int? ?? 0;
           _clock..reset()..start();
-          voiceTrace.add('asr_ready', {'startup_ms': _startupMs, 'warmup_ms': _warmupMs, 'threads': _threads, 'model': files.modelId});
+          voiceTrace.add('asr_ready', {'startup_ms': _startupMs, 'warmup_ms': _warmupMs, 'threads': _threads, 'model': files.modelId,
+            'decoding_method': 'greedy_search', 'blank_penalty': .5,
+            'empty_endpoint_silence_s': 8.0, 'text_endpoint_silence_s': .9,
+          });
           if (!ready.isCompleted) ready.complete();
           onStatus('Reconhecimento STREAMING pt-BR pronto.');
         case 'ack':
@@ -282,6 +287,15 @@ class StreamingAsrWorker implements AsrWorker {
                 onStatus('Streaming · primeira hipótese: ${elapsed} ms após início detectado');
               }
             }
+          }
+        case 'endpoint':
+          if (_running && _following && event['epoch'] == _epoch) {
+            voiceTrace.add('asr_endpoint', {
+              'epoch': _epoch, 'segment': event['segment'],
+              'audio_end_ms': event['audioEndMs'],
+              'action': event['action'], 'text': event['text'],
+              'recent_signal_ms': event['recentSignalMs'],
+            });
           }
         case 'error':
           final details = '${event['message']}';
@@ -366,7 +380,13 @@ class StreamingAsrWorker implements AsrWorker {
       onSpeechActivity?.call(speaking);
     }
     // O ASR recebe também o silêncio: necessário para detectar fim de frase.
-    for (final frame in _frames.add(pcm)) {
+    final frames = _frames.add(pcm);
+    var frameEndBytes = _captureBytes - _frames.bufferedBytes;
+    for (final frame in frames) {
+      // Cada bloco de 50 ms tem sua própria posição no PCM original.
+      // Antes ambos os blocos de um callback recebiam o mesmo timestamp.
+      final frameAudioEndMs = (frameEndBytes - (frames.length - 1) * frame.lengthInBytes) / 32;
+      frameEndBytes += frame.lengthInBytes;
       if (_queuedBytes + frame.lengthInBytes > _maxPendingBytes) {
         _droppedFrames++;
         if (voiceTrace.enabled) voiceTrace.add('asr_drop', {'epoch': _epoch, 'dropped_frames': _droppedFrames, 'pending_ms': _queuedBytes / 32});
@@ -387,7 +407,7 @@ class StreamingAsrWorker implements AsrWorker {
         'epoch': _epoch,
         'bytes': frame.lengthInBytes,
         'frame': ++_frameSequence,
-        'audioEndMs': _captureBytes / 32,
+        'audioEndMs': frameAudioEndMs,
         'sentUs': Timeline.now,
         'pcm': TransferableTypedData.fromList([frame]),
       });
@@ -503,7 +523,12 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
         provider: 'cpu',
         debug: false,
       ),
+      decodingMethod: 'greedy_search',
+      // Experimento controlado: penalidade pequena no logit blank.
+      // Pode reduzir omissões, mas também aumentar inserções; medir no S6.
+      blankPenalty: .5,
       enableEndpoint: true,
+      rule1MinTrailingSilence: 8.0,
       rule2MinTrailingSilence: 0.9,
     ));
     // Execute a primeira inferência antes de anunciar que o microfone pode
@@ -527,6 +552,8 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
       'warmupMs': warmup.elapsedMilliseconds});
     var lastPartial = '';
     var lastTimedSignature = '';
+    final endpointGuard = AsrEndpointGuard();
+    var segment = 0;
     await for (final dynamic event in commands) {
       if (event is! Map) continue;
       if (event['type'] == 'stop') {
@@ -552,6 +579,8 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
       }
       if (event['type'] == 'reset') {
         recognizer.reset(stream);
+        endpointGuard.reset();
+        segment = 0;
         lastPartial = '';
         lastTimedSignature = '';
         continue;
@@ -568,9 +597,14 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
         final bytes = view.asUint8List();
         final pcm = ByteData.sublistView(bytes);
         final samples = Float32List(bytes.lengthInBytes ~/ 2);
+        var energy = 0.0;
         for (var i = 0; i < samples.length; i++) {
-          samples[i] = pcm.getInt16(i * 2, Endian.little) / 32768.0;
+          final value = pcm.getInt16(i * 2, Endian.little) / 32768.0;
+          samples[i] = value;
+          energy += value * value;
         }
+        final audioEnd = (event['audioEndMs'] as num).toDouble();
+        endpointGuard.observe(rms: samples.isEmpty ? 0.0 : math.sqrt(energy / samples.length), audioEndMs: audioEnd);
         stream.acceptWaveform(samples: samples, sampleRate: 16000);
         var decoded = false;
         var steps = 0;
@@ -598,18 +632,31 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
         if (decoded) {
           final current = lastPartial;
           if (recognizer.isEndpoint(stream)) {
-            if (current.isNotEmpty) {
-              events.send(<String, Object>{
-                'type': 'result', 'text': current,
-                'tokens': recognizer.getResult(stream).tokens,
-                'timestamps': recognizer.getResult(stream).timestamps,
-                'epoch': epoch, 'final': true,
-                'frame': event['frame'], 'audioEndMs': event['audioEndMs'], 'emittedUs': Timeline.now,
-              });
+            final action = endpointGuard.decide(hasText: current.isNotEmpty, audioEndMs: audioEnd);
+            events.send(<String, Object>{
+              'type': 'endpoint', 'epoch': epoch, 'segment': segment,
+              'audioEndMs': audioEnd, 'action': action.name,
+              'text': current, 'recentSignalMs': endpointGuard.recentSignalAgeMs(audioEnd),
+            });
+            if (action == AsrEndpointAction.reset) {
+              if (current.isNotEmpty) {
+                final result = recognizer.getResult(stream);
+                events.send(<String, Object>{
+                  'type': 'result', 'text': current,
+                  'tokens': result.tokens,
+                  'timestamps': result.timestamps,
+                  'epoch': epoch, 'final': true,
+                  'frame': event['frame'], 'audioEndMs': event['audioEndMs'], 'emittedUs': Timeline.now,
+                });
+              }
+              recognizer.reset(stream);
+              endpointGuard.reset();
+              segment++;
+              lastPartial = '';
+              lastTimedSignature = '';
             }
-            recognizer.reset(stream);
-            lastPartial = '';
-            lastTimedSignature = '';
+          } else {
+            endpointGuard.clearDeferral();
           }
         }
       } catch (error) {

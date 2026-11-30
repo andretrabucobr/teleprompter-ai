@@ -165,7 +165,11 @@ class SharedAudioCapture {
     try {
       final recorder = AudioRecorder();
       _recorder = recorder;
-      if (!await recorder.hasPermission()) {
+      final permissionClock = Stopwatch()..start();
+      voiceTrace.add('mic_permission_check_start');
+      final permitted = await recorder.hasPermission();
+      voiceTrace.add('mic_permission_check_end', {'elapsed_ms': permissionClock.elapsedMilliseconds, 'granted': permitted});
+      if (!permitted) {
         throw StateError('É necessária a permissão de microfone.');
       }
       var recognizerName = '';

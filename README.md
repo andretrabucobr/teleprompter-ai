@@ -67,3 +67,7 @@ Veja [notas e limites](docs/BETA_2_BUILD_37.md). Nemotron 320 ms; destaque imedi
 ## Build 38 — continuidade e refinamento da rolagem
 
 Veja [notas](docs/BETA_2_BUILD_38.md). Nemotron 320 ms preservado.
+
+## Build 39 — consistência do cursor
+
+Veja [notas](docs/BETA_2_BUILD_39.md). Rolagem da Build 38 preservada; novos testes de alinhamento e VAD.

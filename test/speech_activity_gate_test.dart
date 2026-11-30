@@ -101,4 +101,23 @@ void main() {
     expect(gate.currentlySpeaking, isFalse);
   });
 
+  test('ruído moderado com oscilação contínua não sustenta fala indefinida', () {
+    final gate = SpeechActivityGate(minimumSpeechFrames: 2, silenceHangoverFrames: 22);
+    gate.addPcm(syntheticPcm(0, 12));
+    for (var i = 0; i < 80; i++) {
+      gate.addPcm(syntheticPcm(.007, 1));
+      gate.addPcm(syntheticPcm(.008, 1));
+      gate.addPcm(syntheticPcm(.009, 1));
+    }
+    expect(gate.currentlySpeaking, isFalse);
+    gate.addPcm(syntheticPcm(.05, 20));
+    expect(gate.currentlySpeaking, isTrue);
+    for (var i = 0; i < 60; i++) {
+      gate.addPcm(syntheticPcm(.007, 1));
+      gate.addPcm(syntheticPcm(.008, 1));
+      gate.addPcm(syntheticPcm(.009, 1));
+    }
+    expect(gate.currentlySpeaking, isFalse);
+  });
+
 }

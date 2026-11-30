@@ -210,7 +210,11 @@ class SpeechActivityGate {
     final middle = sorted[(sorted.length * .50).floor()];
     final high = sorted[(sorted.length * .80).floor()];
     if (middle > low * 1.55 || high > low * 2.1) return;
-    final estimate = low.clamp(.0001, .035).toDouble();
+    // Um ruído estável mas oscilante pode ultrapassar continuamente o
+    // limiar de saída calculado só pelo percentil baixo. Use o percentil
+    // alto APENAS na janela de baixa variação e nível ambiente moderado.
+    final stableNoise = high <= low * 1.5 && high <= .025;
+    final estimate = (stableNoise ? high : low).clamp(.0001, .035).toDouble();
     // A tolerância de convergência deve ser menor que a histerese
     // de saída (1.12). Com 1.15 o piso estabiliza abaixo do ruído
     // e a fala permanece ativa mesmo em um ambiente constante.

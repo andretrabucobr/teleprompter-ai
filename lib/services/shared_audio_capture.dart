@@ -110,6 +110,7 @@ class SharedAudioCapture {
   Future<void> _prepareVoiceInternal() async {
     try {
       final ready = await _warmVoice.prepare();
+      voiceTrace.add('asr_cache_prepare_result', {'ready': ready, 'allowed': _preloadAllowed});
       if (ready && _preloadAllowed && !_active && _starting == null) {
         onStatus('Motor de voz pronto · microfone desligado');
       }
@@ -118,9 +119,18 @@ class SharedAudioCapture {
     }
   }
 
-  Future<void> releasePreparedVoice() async {
+  Future<void> releasePreparedVoice({String reason = 'unspecified'}) async {
+    voiceTrace.add('asr_cache_release_requested', {
+      'reason': reason, 'ready': _warmVoice.isReady, 'preparing': _preparing != null,
+      'active': _active,
+    });
     _preloadAllowed = false;
+    // Uma preparação anterior pode estar na fila. O cache serializa a
+    // liberação; um novo pedido explícito deve entrar DEPOIS dela, não
+    // apenas retornar a Future antiga que será invalidada.
+    _preparing = null;
     await _warmVoice.release();
+    voiceTrace.add('asr_cache_released', {'reason': reason});
   }
 
   Future<void> start({required bool followVoice, bool saveAudio = true}) async {

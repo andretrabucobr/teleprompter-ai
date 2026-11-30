@@ -514,6 +514,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     if (voiceTrace.enabled) voiceTrace.add('alignment', {
       'duration_us': Timeline.now - alignmentStart,
       'confirmed': update.confirmed, 'display': update.display,
+      'cursor_gap': update.display - update.confirmed, 'final': isFinal,
       'highlight': update.highlight, 'changed': changed,
       'timed_words': timedWords?.length ?? 0,
       'timed_matches': timedUpdate?.matches.length ?? 0,
@@ -1017,7 +1018,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     if (mode == ScrollMode.voice && _foreground) {
       unawaited(_capture.prepareVoice());
     } else {
-      await _capture.releasePreparedVoice();
+      await _capture.releasePreparedVoice(reason: 'speed_mode');
       if (!mounted) return;
     }
     _seekTo(_focusIndex);
@@ -1249,7 +1250,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build38_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build39_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1258,8 +1259,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       await SharePlus.instance.share(ShareParams(
         files: files,
         text: files.length == 1
-            ? 'Diagnóstico FlowText Build 38 (JSON)'
-            : 'Diagnóstico FlowText Build 38 (JSON + áudio PCM original)',
+            ? 'Diagnóstico FlowText Build 39 (JSON)'
+            : 'Diagnóstico FlowText Build 39 (JSON + áudio PCM original)',
       ));
     } catch (e) {
       if (mounted) _notice('Falha ao exportar diagnóstico: $e');
@@ -1718,7 +1719,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _syncScreenAwake();
     if (state == AppLifecycleState.paused) {
       // Mark the cache unavailable synchronously, then release when ready.
-      unawaited(_capture.releasePreparedVoice().catchError((Object _) {}));
+      unawaited(_capture.releasePreparedVoice(reason: 'background').catchError((Object _) {}));
       if (_recording) {
         _stopRecording().catchError((Object _) {});
       } else {
@@ -1733,7 +1734,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   @override
   void didHaveMemoryPressure() {
     // Never interrupt an active recognition or recording for an idle cache.
-    unawaited(_capture.releasePreparedVoice().catchError((Object _) {}));
+    unawaited(_capture.releasePreparedVoice(reason: 'memory_pressure').catchError((Object _) {}));
   }
 
   @override
@@ -1753,7 +1754,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
         .catchError((Object _) {}));
     _speech.dispose();
-    unawaited(_capture.releasePreparedVoice().catchError((Object _) {}));
+    unawaited(_capture.releasePreparedVoice(reason: 'dispose').catchError((Object _) {}));
     _capture.discard().catchError((Object _) {});
     _host?.stop();
     _camera?.dispose();

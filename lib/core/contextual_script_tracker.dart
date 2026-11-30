@@ -50,6 +50,7 @@ class ContextualScriptTracker {
   int _confirmed, _display, _confirmedHighlight, _highlight;
   String? _lastPartial, _lastFinal;
   String? _lastTimedPartial, _lastTimedFinal;
+  List<TimedScriptWordMatch> _lastTimedPath = const [];
   static const int _forwardSearchWords = 40;
 
   TrackingUpdate get state => TrackingUpdate(_confirmed, _display, _highlight);
@@ -65,6 +66,7 @@ class ContextualScriptTracker {
     _lastFinal = null;
     _lastTimedPartial = null;
     _lastTimedFinal = null;
+    _lastTimedPath = const [];
   }
 
   /// Alinha palavras reconstruídas dos tokens, preservando a ordem e os tempos.
@@ -138,6 +140,22 @@ class ContextualScriptTracker {
       }
     }
 
+    // Um "eu" isolado da lista anterior pode iniciar um caminho errado.
+    // Compare também a âncora de prefixo quando o caminho guloso parou
+    // antes do fim; só substitua com ganho de pelo menos dois matches.
+    if (!adjacentOnly && !allowRewind && path.isNotEmpty &&
+        path.last.heardEndIndex < heard.length - 1 && heard.length >= 3) {
+      final alternativeAnchor = _localPrefixAnchor(heard, allowRewind: false);
+      if (alternativeAnchor != null) {
+        final alternative = _walkTimed(valid, heard, alternativeAnchor, false);
+        if (alternative.length >= path.length + 2 &&
+            alternative.last.heardEndIndex > path.last.heardEndIndex) {
+          path = alternative;
+          recoveredPrefix = true;
+        }
+      }
+    }
+
     // Um prefixo correto não deve bloquear uma cauda inequívoca quando
     // o ASR omite várias palavras. Exige uma âncora exata de 3/4 palavras.
     if (!adjacentOnly && !allowRewind && path.isNotEmpty &&
@@ -163,6 +181,36 @@ class ContextualScriptTracker {
       }
     }
 
+    // Se a final repete literalmente a parcial, mantenha as evidências
+    // acústicas do caminho já encontrado. O VAD pode estar em silêncio
+    // neste instante e o modo adjacente não deve invalidar uma âncora
+    // contextual validada durante a fala. Não confirme apenas por display.
+    if (isFinal && !allowRewind && key == previous &&
+        _lastTimedPath.isNotEmpty &&
+        (path.isEmpty || _lastTimedPath.last.index > path.last.index)) {
+      path = List<TimedScriptWordMatch>.of(_lastTimedPath);
+    }
+
+    // Recuperação de três palavras finais exatas quando a primeira foi
+    // mal reconhecida. Só aceita uma ocorrência à frente e sem ambiguidade.
+    // Ex.: ASR "Cem por e para", roteiro "sem por e para".
+    if (!adjacentOnly && !allowRewind && heard.length >= 4 &&
+        (path.isEmpty || path.last.heardEndIndex < heard.length - 1)) {
+      final start = heard.length - 3;
+      final floor = path.isEmpty ? _confirmed : path.last.index;
+      final hit = _uniqueForwardTail(heard.sublist(start), floor);
+      if (hit != null && (path.isEmpty || path.last.heardEndIndex < start)) {
+        for (var i = 0; i < 3; i++) {
+          final source = valid[start + i];
+          path.add(TimedScriptWordMatch(
+            index: hit + i, startSeconds: source.startSeconds,
+            endSeconds: source.endSeconds, recognizedText: source.text,
+            heardStartIndex: start + i, heardEndIndex: start + i,
+          ));
+        }
+      }
+    }
+
     final matchedTarget = path.isEmpty ? _confirmed : path.last.index;
     final displayTarget = !allowRewind && matchedTarget < previousDisplay
         ? previousDisplay
@@ -182,8 +230,10 @@ class ContextualScriptTracker {
       }
       _lastTimedFinal = key;
       _lastTimedPartial = null;
+      _lastTimedPath = const [];
     } else {
       _lastTimedPartial = key;
+      _lastTimedPath = List.unmodifiable(path);
     }
 
     final newMatches = path
@@ -452,6 +502,22 @@ class ContextualScriptTracker {
       return best;
     }
     return null;
+  }
+
+  int? _uniqueForwardTail(List<String> tail, int floor) {
+    int? hit;
+    final last = (_confirmed + _forwardSearchWords)
+        .clamp(0, words.length - 1).toInt();
+    for (var start = floor + 1; start + tail.length - 1 <= last; start++) {
+      var same = true;
+      for (var i = 0; i < tail.length; i++) {
+        if (words[start + i].normalized != tail[i]) { same = false; break; }
+      }
+      if (!same) continue;
+      if (hit != null) return null;
+      hit = start;
+    }
+    return hit;
   }
 
   int? _recover(List<String> heard, bool allowRewind) {

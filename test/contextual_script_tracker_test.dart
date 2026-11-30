@@ -222,4 +222,43 @@ void main() {
     expect(t.accept('A ideia é', isFinal: false, allowRewind: false).highlight, 0);
   });
 
+  test('Build38: eu da lista não sequestra as duas frases seguintes', () {
+    final t = ContextualScriptTracker(
+      'curtas eu tu nós vocês de do da em com sem por e para Eu quero ler cada palavra com calma Eu quero ver cada palavra com calma Vamos testar números',
+      anchor: 0, highlight: 0,
+    );
+    List<AsrWordTiming> timed(String s) => s.split(' ').map((w) =>
+      AsrWordTiming(text: w, startSeconds: 0, endSeconds: .1, tokenCount: 1)).toList();
+    const phrase = 'Eu quero ler cada palavra com calma Eu quero ver cada palavra com calma';
+    final partial = t.acceptTimedWords(timed(phrase), isFinal: false, allowRewind: false);
+    expect(partial.state.highlight, 27);
+    final ending = t.acceptTimedWords(timed(phrase), isFinal: true, allowRewind: false);
+    expect(ending.state.confirmed, 27);
+    expect(ending.state.display, 27);
+    expect(t.acceptTimedWords(timed('Vamos testar'), isFinal: false, allowRewind: false).state.highlight, 29);
+  });
+  test('Build38: final adjacente no silêncio preserva o caminho contextual da parcial', () {
+    final t = ContextualScriptTracker('curtas eu tu nós vocês de do da', anchor: 0, highlight: 0);
+    final words = ['tu', 'nós', 'vocês'].map((w) =>
+      AsrWordTiming(text: w, startSeconds: 0, endSeconds: .1, tokenCount: 1)).toList();
+    expect(t.acceptTimedWords(words, isFinal: false, allowRewind: false).state.highlight, 4);
+    final result = t.acceptTimedWords(words, isFinal: true, adjacentOnly: true, allowRewind: false);
+    expect(result.state.confirmed, 4);
+    expect(result.state.display, 4);
+  });
+  test('Build38: cauda única após palavra reconhecida incorretamente', () {
+    final t = ContextualScriptTracker('vocês de do da em com sem por e para Eu quero', anchor: 0, highlight: 0);
+    final words = ['Cem', 'por', 'e', 'para'].map((w) =>
+      AsrWordTiming(text: w, startSeconds: 0, endSeconds: .1, tokenCount: 1)).toList();
+    expect(t.acceptTimedWords(words, isFinal: true, allowRewind: false).state.confirmed, 9);
+  });
+  test('busca manual apaga caminho de uma parcial antiga', () {
+    final t = ContextualScriptTracker('um dois tres quatro cinco seis');
+    final words = ['um', 'dois', 'tres'].map((w) =>
+      AsrWordTiming(text: w, startSeconds: 0, endSeconds: .1, tokenCount: 1)).toList();
+    t.acceptTimedWords(words, isFinal: false, allowRewind: false);
+    t.seek(4);
+    expect(t.acceptTimedWords(words, isFinal: true, adjacentOnly: true, allowRewind: false).state.confirmed, 4);
+  });
+
 }

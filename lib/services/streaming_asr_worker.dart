@@ -157,6 +157,7 @@ class StreamingAsrWorker implements AsrWorker {
   SendPort? _commands;
   Completer<void>? _stopCompleted;
   Completer<void>? _idleWarmCompleted;
+  final Stopwatch _idleAge = Stopwatch();
   bool _running = false;
   bool _following = false;
   bool _speaking = false;
@@ -395,6 +396,7 @@ class StreamingAsrWorker implements AsrWorker {
 
   @override
   void suspend() {
+    _idleAge..reset()..start();
     _following = false;
     _epoch++;
     _resetPcm();
@@ -405,13 +407,18 @@ class StreamingAsrWorker implements AsrWorker {
   /// A sessão de reconhecimento permanece separada e o microfone fechado.
   Future<void> warmBeforeResume() async {
     if (!_running || _following || _commands == null) return;
+    final idleMs = _idleAge.elapsedMilliseconds;
+    if (idleMs < 15000) {
+      voiceTrace.add('asr_idle_warm_skipped', {'idle_ms': idleMs, 'reason': 'recent_warmup'});
+      return;
+    }
     final clock = Stopwatch()..start();
     final pending = Completer<void>();
     _idleWarmCompleted = pending;
     try {
       _commands!.send({'type': 'warm_idle'});
       await pending.future.timeout(const Duration(seconds: 8));
-      voiceTrace.add('asr_idle_warm_ready', {'elapsed_ms': clock.elapsedMilliseconds});
+      voiceTrace.add('asr_idle_warm_ready', {'elapsed_ms': clock.elapsedMilliseconds, 'idle_ms': idleMs});
     } finally {
       _idleWarmCompleted = null;
     }
@@ -420,6 +427,7 @@ class StreamingAsrWorker implements AsrWorker {
   @override
   void resume() {
     if (!_running) throw StateError('Streaming não inicializado.');
+    _idleAge.stop();
     _epoch++;
     _resetPcm();
     _commands?.send(<String, Object>{'type': 'reset', 'epoch': _epoch});

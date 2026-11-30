@@ -1255,7 +1255,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build40_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build41_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1264,8 +1264,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       await SharePlus.instance.share(ShareParams(
         files: files,
         text: files.length == 1
-            ? 'Diagnóstico FlowText Build 40 (JSON)'
-            : 'Diagnóstico FlowText Build 40 (JSON + áudio PCM original)',
+            ? 'Diagnóstico FlowText Build 41 (JSON)'
+            : 'Diagnóstico FlowText Build 41 (JSON + áudio PCM original)',
       ));
     } catch (e) {
       if (mounted) _notice('Falha ao exportar diagnóstico: $e');
@@ -1721,6 +1721,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     // O MVP é concebido para uso em primeiro plano. Não inicia gravação
     // ou reconhecimento a partir do segundo plano.
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) _capture.invalidateMicPermission();
     _syncScreenAwake();
     if (state == AppLifecycleState.paused) {
       // Mark the cache unavailable synchronously, then release when ready.
@@ -1746,6 +1747,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _foreground = false;
+    _capture.invalidateMicPermission();
     _fullScreen = false;
     _playing = false;
     _recording = false;

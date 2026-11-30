@@ -181,16 +181,6 @@ class ContextualScriptTracker {
       }
     }
 
-    // Se a final repete literalmente a parcial, mantenha as evidências
-    // acústicas do caminho já encontrado. O VAD pode estar em silêncio
-    // neste instante e o modo adjacente não deve invalidar uma âncora
-    // contextual validada durante a fala. Não confirme apenas por display.
-    if (isFinal && !allowRewind && key == previous &&
-        _lastTimedPath.isNotEmpty &&
-        (path.isEmpty || _lastTimedPath.last.index > path.last.index)) {
-      path = List<TimedScriptWordMatch>.of(_lastTimedPath);
-    }
-
     // Recuperação de três palavras finais exatas quando a primeira foi
     // mal reconhecida. Só aceita uma ocorrência à frente e sem ambiguidade.
     // Ex.: ASR "Cem por e para", roteiro "sem por e para".
@@ -207,6 +197,47 @@ class ContextualScriptTracker {
             endSeconds: source.endSeconds, recognizedText: source.text,
             heardStartIndex: start + i, heardEndIndex: start + i,
           ));
+        }
+      }
+    }
+
+    // Build 40: a parcial cumulativa pode crescer quando o VAD entra em
+    // silêncio. Reutilize somente o prefixo acústico ainda presente na
+    // hipótese atual, inclusive em parciais (não apenas finais idênticas).
+    // Refaça os tempos com os tokens atuais. Não use display como prova.
+    if (!allowRewind && commonPrefix > 0 && _lastTimedPath.isNotEmpty) {
+      final retained = <TimedScriptWordMatch>[];
+      for (final match in _lastTimedPath) {
+        if (match.heardEndIndex >= commonPrefix) break;
+        if (match.index <= _confirmed) continue;
+        final first = valid[match.heardStartIndex];
+        final last = valid[match.heardEndIndex];
+        retained.add(TimedScriptWordMatch(
+          index: match.index,
+          startSeconds: first.startSeconds,
+          endSeconds: last.endSeconds,
+          recognizedText: valid
+              .sublist(match.heardStartIndex, match.heardEndIndex + 1)
+              .map((word) => word.text).join(' '),
+          heardStartIndex: match.heardStartIndex,
+          heardEndIndex: match.heardEndIndex,
+        ));
+      }
+      if (retained.isNotEmpty) {
+        final anchor = retained.last;
+        final continuation = _walkTimed(
+          valid, heard, anchor.index, adjacentOnly,
+          startHeardIndex: anchor.heardEndIndex + 1,
+        );
+        retained.addAll(continuation);
+        // Um caminho novo com evidência mais completa continua podendo
+        // substituir o antigo. Nunca volte a consumir o prefixo retido.
+        if (path.isEmpty ||
+            (retained.last.heardEndIndex >= path.last.heardEndIndex &&
+             retained.last.index >= path.last.index &&
+             (retained.last.index > path.last.index ||
+              retained.length > path.length))) {
+          path = retained;
         }
       }
     }
@@ -250,11 +281,12 @@ class ContextualScriptTracker {
     List<AsrWordTiming> timed,
     List<String> heard,
     int anchor,
-    bool adjacentOnly,
-  ) {
+    bool adjacentOnly, {
+    int startHeardIndex = 0,
+  }) {
     final matches = <TimedScriptWordMatch>[];
     var cursor = anchor;
-    var i = 0;
+    var i = startHeardIndex;
     var exactAnchor = false;
 
     TimedScriptWordMatch makeMatch(int scriptIndex, int from, int length) {

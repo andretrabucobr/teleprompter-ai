@@ -2,7 +2,8 @@
 """Private local lab: summarize trace logs or re-decode a recorded WAV."""
 import argparse
 import json
-import statistics
+import re
+import unicodedata
 import time
 import wave
 from pathlib import Path
@@ -16,6 +17,28 @@ def percentile(values, p):
     a = int(i)
     b = min(a + 1, len(values) - 1)
     return round(values[a] + (values[b] - values[a]) * (i - a), 3)
+
+
+def normalize_words(text):
+    value = unicodedata.normalize('NFKD', text.casefold())
+    value = ''.join(c for c in value if not unicodedata.combining(c))
+    return re.findall(r'[a-z0-9]+', value)
+
+
+def word_error_rate(reference, hypothesis):
+    ref, hyp = normalize_words(reference), normalize_words(hypothesis)
+    if not ref:
+        raise ValueError('Reference must contain spoken words')
+    # Levenshtein distance, linear memory; punctuation and accents ignored.
+    row = list(range(len(hyp) + 1))
+    for i, token in enumerate(ref, 1):
+        current = [i]
+        for j, other in enumerate(hyp, 1):
+            current.append(min(row[j] + 1, current[-1] + 1,
+                               row[j - 1] + (token != other)))
+        row = current
+    return {'reference_words': len(ref), 'edit_distance': row[-1],
+            'wer': row[-1] / len(ref)}
 
 
 def summarize(path):
@@ -61,6 +84,9 @@ def summarize(path):
         'shadow_samples': len(neural),
         'shadow_inference_us_total': sum(e.get('inference_us', 0) for e in neural),
         'shadow_status': [e.get('state') for e in kind('vad_neural_status')],
+        'hybrid_source_changes': len(kind('vad_hybrid_source')),
+        'neural_overload_fallbacks': len(kind('vad_neural_overload_fallback')),
+        'neural_delivery_p95_ms': percentile([e['delivery_lag_ms'] for e in neural if 'delivery_lag_ms' in e], .95),
         'coverage_warning': 'Matched indices are not WER; compare the same spoken range and seek pattern.',
     }
 
@@ -76,6 +102,7 @@ def redecode(args):
     for name in ('encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'):
         if not (model / name).is_file():
             raise FileNotFoundError(model / name)
+    reference = args.reference.read_text(encoding='utf-8') if args.reference else None
     results = []
     for penalty in args.blank:
         # Recreate recognizer for each independent setting.
@@ -132,6 +159,7 @@ def redecode(args):
             'decode_median_ms': percentile(decoded, .5),
             'decode_p95_ms': percentile(decoded, .95),
             'segments': segments, 'partials': partials,
+            'accuracy': word_error_rate(reference, ' '.join(segments)) if reference is not None else None,
             'warning': 'Desktop replay; endpoint guard and mobile UI not simulated; no WER without human reference.'
         })
         del stream, recognizer
@@ -148,6 +176,7 @@ def main():
     replay.add_argument('--model', type=Path, required=True)
     replay.add_argument('--threads', type=int, default=4)
     replay.add_argument('--blank', nargs='+', type=float, default=[0.0, 0.5, 0.75])
+    replay.add_argument('--reference', type=Path, help='Human transcription of the actual WAV (not merely the expected script)')
     for cmd in (trace, replay):
         cmd.add_argument('--output', type=Path)
     args = parser.parse_args()

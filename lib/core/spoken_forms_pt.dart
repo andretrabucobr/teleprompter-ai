@@ -41,3 +41,17 @@ String numberPt(int n) {
   final tail = n % 10;
   return tail == 0 ? tens[n ~/ 10]! : [tens[n ~/ 10]!, 'e', units[tail]!].join(' ');
 }
+
+/// Ambiguous written/spoken variants observed in Brazilian Portuguese.
+/// The tracker must require adjacent exact evidence; these are not free
+/// replacements in the acoustic transcript or independent jump anchors.
+List<List<String>> contextualSpokenForms(ScriptWord word) {
+  switch (word.text) {
+    case 'IA': return const [['e', 'a']];
+    case 'ASR': return const [['a', 'sr'], ['a', 's', 'r']];
+    case 'PCM': return const [['p', 'c', 'm'], ['pc', 'm']];
+    case 'FlowText': return const [['flutext'], ['flutexto'], ['flow', 'text'], ['flu', 'text']];
+    case 'iOS': return const [['i', 'os'], ['ai', 'os']];
+    default: return const [];
+  }
+}

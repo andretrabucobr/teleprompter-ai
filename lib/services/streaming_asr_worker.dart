@@ -14,6 +14,7 @@ import '../core/asr_word_timing.dart';
 import '../core/asr_endpoint_guard.dart';
 import '../core/pcm_frame_accumulator.dart';
 import '../core/speech_activity_gate.dart';
+import '../core/hybrid_voice_activity.dart';
 import 'asr_worker.dart';
 import 'voice_trace.dart';
 
@@ -167,7 +168,13 @@ class StreamingAsrWorker implements AsrWorker {
 
   final PcmFrameAccumulator _frames = PcmFrameAccumulator(frameBytes: 1600); // 50 ms: menor overhead de mensagens
   final SpeechActivityGate _gate = SpeechActivityGate(minimumSpeechFrames: 2, silenceHangoverFrames: 22);
-  bool get hasRecentSpeechEvidence => _running && _following && _gate.hasRecentSpeechEvidence;
+  final HybridVoiceActivity _hybrid = HybridVoiceActivity();
+  bool _neuralDisabledForEpoch = false;
+  bool _neuralAvailable = false;
+  bool _neuralFailed = false;
+  String _vadSource = 'energy_fallback';
+  bool get hasRecentSpeechEvidence => _running && _following &&
+      (_hybrid.speaking || _gate.hasRecentSpeechEvidence);
   ReceivePort? _events;
   StreamSubscription<dynamic>? _subscription;
   Isolate? _isolate;
@@ -200,7 +207,7 @@ class StreamingAsrWorker implements AsrWorker {
     final first = _firstPartialDelay == null ? 'aguardando' : '$_firstPartialDelay ms';
     final hypothesis = _firstHypothesisMs == null ? 'aguardando' : '$_firstHypothesisMs ms desde pronto';
     final calibration = _gate.isCalibrated ? 'calibrado' : 'calibrando';
-    final vad = 'VAD: $calibration · ruído RMS ${_gate.noiseFloorRms.toStringAsFixed(4)} · limiar ${_gate.thresholdRms.toStringAsFixed(4)} · ${_gate.currentlySpeaking ? 'fala' : 'silêncio'}';
+    final vad = 'VAD: $calibration · ruído RMS ${_gate.noiseFloorRms.toStringAsFixed(4)} · limiar ${_gate.thresholdRms.toStringAsFixed(4)} · ${_hybrid.speaking ? 'fala' : 'silêncio'} · $_vadSource';
     return 'CPU: $_threads threads · RTF: $rtf\nCarga: $_startupMs ms (aquecimento: $_warmupMs ms)\n1ª hipótese ASR: $hypothesis · após VAD: $first\n$vad\nFila: ${(_queuedBytes / 32).round()} ms · pico: ${(_peakQueuedBytes / 32).round()} ms · descartes: $_droppedFrames';
   }
   final Stopwatch _clock = Stopwatch();
@@ -216,6 +223,8 @@ class StreamingAsrWorker implements AsrWorker {
     _threads = Platform.numberOfProcessors >= 8 ? 4 : 2;
     final files = await StreamingModelFiles.prepare();
     final vadPath = await StreamingModelFiles.prepareShadowVad();
+    _neuralAvailable = vadPath != null;
+    _neuralFailed = false;
     _modelId = files.modelId;
     final ready = Completer<void>();
     final events = ReceivePort();
@@ -233,7 +242,8 @@ class StreamingAsrWorker implements AsrWorker {
           voiceTrace.add('asr_ready', {'startup_ms': _startupMs, 'warmup_ms': _warmupMs, 'threads': _threads, 'model': files.modelId,
             'decoding_method': 'greedy_search', 'blank_penalty': .5,
             'empty_endpoint_silence_s': 8.0, 'text_endpoint_silence_s': .9,
-            'vad_shadow_asset': vadPath != null, 'vad_shadow_only': true,
+            'vad_shadow_asset': vadPath != null, 'vad_shadow_only': false,
+            'vad_policy': 'hybrid_neural_v44',
           });
           if (!ready.isCompleted) ready.complete();
           onStatus('Reconhecimento STREAMING pt-BR pronto.');
@@ -307,14 +317,25 @@ class StreamingAsrWorker implements AsrWorker {
           }
         case 'vad_shadow':
           if (_running && _following && event['epoch'] == _epoch) {
-            voiceTrace.add('vad_neural_shadow', {
-              'epoch': _epoch, 'audio_end_ms': event['audioEndMs'],
-              'speaking': event['speaking'], 'inference_us': event['inferenceUs'],
-              'energy_gate_at_delivery': _gate.currentlySpeaking,
-            });
+            final at = (event['audioEndMs'] as num).toDouble();
+            _hybrid.updateNeural(event['speaking'] == true, at);
+            if (event['report'] == true) {
+              voiceTrace.add('vad_neural_shadow', {
+                'epoch': _epoch, 'audio_end_ms': at,
+                'speaking': event['speaking'], 'inference_us': event['inferenceUs'],
+                'energy_gate_at_delivery': _gate.currentlySpeaking,
+                'delivery_lag_ms': _captureBytes / 32 - at,
+              });
+            }
+            _publishSpeechActivity();
           }
         case 'vad_shadow_status':
           voiceTrace.add('vad_neural_status', {'state': event['state'], 'message': event['message']});
+          if (event['state'] == 'fallback' || event['state'] == 'asset_missing') {
+            _neuralFailed = true;
+            _hybrid.disableNeural();
+            if (_running && _following) _publishSpeechActivity();
+          }
         case 'endpoint':
           if (_running && _following && event['epoch'] == _epoch) {
             voiceTrace.add('asr_endpoint', {
@@ -388,25 +409,15 @@ class StreamingAsrWorker implements AsrWorker {
       'speech_run_frames': _gate.consecutiveSpeechFrames,
       'silence_run_frames': _gate.consecutiveSilenceFrames,
     });
-    final speaking = _gate.currentlySpeaking;
-    if (_speaking != speaking) {
-      _speaking = speaking;
-      if (speaking && _speechOnsetMs == null) {
-        _speechOnsetMs = _clock.elapsedMilliseconds;
-        voiceTrace.add('speech_onset', {
-          'worker_elapsed_ms': _speechOnsetMs, 'audio_end_ms': _captureBytes / 32,
-          'rms': _gate.lastRms, 'noise_floor_rms': _gate.noiseFloorRms,
-          'threshold_rms': _gate.thresholdRms,
-        });
-      }
-      voiceTrace.add('speech_activity_gate', {
-        'speaking': speaking, 'worker_elapsed_ms': _clock.elapsedMilliseconds,
-        'audio_end_ms': _captureBytes / 32, 'rms': _gate.lastRms,
-        'noise_floor_rms': _gate.noiseFloorRms, 'threshold_rms': _gate.thresholdRms,
-        'vad_calibrated': _gate.isCalibrated,
-      });
-      onSpeechActivity?.call(speaking);
+    _hybrid.updateEnergy(_gate.currentlySpeaking, _captureBytes / 32);
+    if (!_neuralDisabledForEpoch && _queuedBytes > 38400) {
+      // A fila passou de 1,2 s: preserve capacidade para o reconhecedor.
+      // Não alterna repetidamente; o Silero volta na próxima sessão/seek.
+      _neuralDisabledForEpoch = true;
+      _hybrid.disableNeural();
+      voiceTrace.add('vad_neural_overload_fallback', {'pending_ms': _queuedBytes / 32, 'epoch': _epoch});
     }
+    _publishSpeechActivity();
     // O ASR recebe também o silêncio: necessário para detectar fim de frase.
     final frames = _frames.add(pcm);
     var frameEndBytes = _captureBytes - _frames.bufferedBytes;
@@ -437,10 +448,38 @@ class StreamingAsrWorker implements AsrWorker {
         'frame': ++_frameSequence,
         'audioEndMs': frameAudioEndMs,
         'sentUs': Timeline.now,
-        'shadowVad': voiceTrace.enabled && voiceTrace.recordAudio,
+        'shadowVad': _neuralAvailable && !_neuralFailed && !_neuralDisabledForEpoch,
         'pcm': TransferableTypedData.fromList([frame]),
       });
     }
+  }
+
+  void _publishSpeechActivity() {
+    final speaking = _hybrid.speaking;
+    final source = _hybrid.source;
+    if (source != _vadSource) {
+      _vadSource = source;
+      voiceTrace.add('vad_hybrid_source', {'epoch': _epoch, 'source': source,
+        'audio_end_ms': _captureBytes / 32, 'speaking': speaking});
+    }
+    if (_speaking == speaking) return;
+    _speaking = speaking;
+    if (speaking && _speechOnsetMs == null) {
+      _speechOnsetMs = _clock.elapsedMilliseconds;
+      voiceTrace.add('speech_onset', {
+        'worker_elapsed_ms': _speechOnsetMs, 'audio_end_ms': _captureBytes / 32,
+        'rms': _gate.lastRms, 'noise_floor_rms': _gate.noiseFloorRms,
+        'threshold_rms': _gate.thresholdRms, 'source': source,
+      });
+    }
+    voiceTrace.add('speech_activity_gate', {
+      'epoch': _epoch, 'speaking': speaking, 'worker_elapsed_ms': _clock.elapsedMilliseconds,
+      'audio_end_ms': _captureBytes / 32, 'rms': _gate.lastRms,
+      'noise_floor_rms': _gate.noiseFloorRms, 'threshold_rms': _gate.thresholdRms,
+      'vad_calibrated': _gate.isCalibrated, 'source': source,
+      'energy_speaking': _gate.currentlySpeaking,
+    });
+    onSpeechActivity?.call(speaking);
   }
 
   @override
@@ -489,6 +528,10 @@ class StreamingAsrWorker implements AsrWorker {
     _clock..reset()..start();
     _frames.reset();
     _gate.reset();
+    _hybrid.reset();
+    _neuralDisabledForEpoch = false;
+    _vadSource = 'energy_fallback';
+    if (_neuralFailed || !_neuralAvailable) _hybrid.disableNeural();
     _captureBytes = 0;
     _queuedBytes = 0;
     _droppedFrames = 0;
@@ -541,6 +584,7 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
   sherpa.VoiceActivityDetector? shadowVad;
   bool? shadowState;
   double lastShadowMs = -1000;
+  double lastVadReportMs = -1000;
   int shadowMicros = 0;
   bool shadowUnavailable = false;
   try {
@@ -616,6 +660,7 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
         shadowVad?.reset();
         shadowState = null;
         lastShadowMs = -1000;
+        lastVadReportMs = -1000;
         shadowMicros = 0;
         endpointGuard.reset();
         segment = 0;
@@ -642,8 +687,8 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
           energy += value * value;
         }
         final audioEnd = (event['audioEndMs'] as num).toDouble();
-        // Neural VAD is an observation-only experiment. Never gate, drop,
-        // alter, or reorder PCM; production cursor still uses Build 42 VAD.
+        // Neural VAD runs alongside the energy detector, never discards PCM.
+        // Heartbeats keep the control state fresh; diagnostic reports stay sparse.
         if (event['shadowVad'] == true && !shadowUnavailable) {
           try {
             if (shadowVad == null) {
@@ -672,14 +717,20 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
               final detected = vad.isDetected();
               while (!vad.isEmpty()) { vad.pop(); }
               shadowMicros += vadClock.elapsedMicroseconds;
-              if (detected != shadowState || audioEnd - lastShadowMs >= 500) {
+              final changed = detected != shadowState;
+              final report = changed || audioEnd - lastVadReportMs >= 500;
+              if (changed || audioEnd - lastShadowMs >= 100) {
                 events.send({
                   'type': 'vad_shadow', 'epoch': epoch, 'audioEndMs': audioEnd,
-                  'speaking': detected, 'inferenceUs': shadowMicros,
+                  'speaking': detected, 'inferenceUs': report ? shadowMicros : 0,
+                  'report': report,
                 });
                 shadowState = detected;
                 lastShadowMs = audioEnd;
-                shadowMicros = 0;
+                if (report) {
+                  lastVadReportMs = audioEnd;
+                  shadowMicros = 0;
+                }
               }
             }
           } catch (error) {

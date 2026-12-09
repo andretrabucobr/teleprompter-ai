@@ -1,0 +1,7 @@
+# Build 44 — VAD híbrido e contexto local
+
+Base: Build 43 (308e8e3), compilada e testada no tablet. Preserve Nemotron 320 ms, greedy_search, blankPenalty 0,5, áudio PCM, rolagem e checkpoints.
+- Silero passa a funcionar na leitura normal, não apenas em diagnóstico. Heartbeat a cada 100 ms; relatório de custo a cada 500 ms ou transição. Estado neural válido até 650 ms no relógio do áudio. Energia antecipa início por até 350 ms e assume controle se modelo indisponível, falhar ou ficar atrasado. Fila acima de 1,2 s desativa Silero até reset da sessão. Não controla envio de PCM, não inventa palavra e não modifica endpoint ASR.
+- IA/ASR/PCM/iOS/FlowText: formas contextuais conservadoras apenas na posição esperada, exigindo evidência exata vizinha. Não são usadas como âncoras distantes. Até quatro palavras funcionais omitidas podem ser puladas com três correspondências seguintes exatas e uma palavra lexical. Posições omitidas não recebem correspondência artificial. Modo adjacente durante silêncio mantém as regras anteriores.
+- O laboratório aceita referência humana opcional (--reference) para comparar WER em replay; não usa roteiro automaticamente. Ainda não se realizou benchmark acústico. Hotwords/beam search e alteração de parâmetros do Nemotron não foram ativados; custo precisa ser medido primeiro.
+- 11 novos testes Dart e um teste Python; CI e validação física pendentes. Os logs da 43 continuam no diretório anterior; exportar antes de atualizar.

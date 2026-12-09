@@ -87,3 +87,7 @@ Veja [notas](docs/BETA_2_BUILD_42.md). Android singleTask, checkpoints privados 
 ## Build 43 — laboratório ASR
 
 Veja [notas](docs/BETA_2_BUILD_43.md). Cooldown de pré-carga após pressão de memória; VAD neural em observação no diagnóstico; laboratório local de traces e replay.
+
+## Build 44 — VAD híbrido e contexto local
+
+Veja [notas](docs/BETA_2_BUILD_44.md). Silero no controle de leitura com fallback, formas contextuais e laboratório com referência humana opcional.

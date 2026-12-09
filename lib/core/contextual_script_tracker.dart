@@ -317,6 +317,14 @@ class ContextualScriptTracker {
       }
       if (adjacentOnly) break;
 
+      final alias = _contextualAlias(next, heard, i, exactAnchor);
+      if (alias > 0) {
+        matches.add(makeMatch(next, i, alias));
+        cursor = next;
+        i += alias;
+        exactAnchor = false;
+        continue;
+      }
       if (_near(heard[i], words[next].normalized) &&
           (exactAnchor || _match(next + 1, heard, i + 1) > 0)) {
         matches.add(makeMatch(next, i, 1));
@@ -342,7 +350,8 @@ class ContextualScriptTracker {
       }
 
       var found = false;
-      for (var skip = 1; skip <= 2 && next + skip < words.length; skip++) {
+      for (var skip = 1; skip <= 4 && next + skip < words.length; skip++) {
+        if (!_canBridgeShortGap(next, skip, heard, i)) continue;
         final skippedLength = _match(next + skip, heard, i);
         if (skippedLength > 0 &&
             _match(next + skip + 1, heard, i + skippedLength) > 0) {
@@ -406,6 +415,52 @@ class ContextualScriptTracker {
     return state;
   }
 
+  // Only try a contextual alias at the next expected script position.
+  // Require exact evidence around it; never feed it into recovery anchors.
+  int _contextualAlias(int at, List<String> heard, int i, bool exactBefore) {
+    if (at < 0 || at >= words.length || i >= heard.length) return 0;
+    for (final form in contextualSpokenForms(words[at])) {
+      if (i + form.length > heard.length) continue;
+      var same = true;
+      for (var j = 0; j < form.length; j++) {
+        if (heard[i + j] != form[j]) { same = false; break; }
+      }
+      if (!same) continue;
+      final after = _match(at + 1, heard, i + form.length);
+      // "e a" may be an ordinary expression: require next exact word
+      // even with an earlier anchor. Product names also allow exact before.
+      if (after > 0 || (words[at].text == 'FlowText' && exactBefore)) {
+        return form.length;
+      }
+    }
+    return 0;
+  }
+
+  static const _shortFunctionWords = {
+    'a', 'o', 'as', 'os', 'e', 'de', 'do', 'da', 'dos', 'das',
+    'em', 'com', 'sem', 'por', 'para', 'um', 'uma', 'eu', 'tu',
+  };
+
+  bool _canBridgeShortGap(int next, int skip, List<String> heard, int i) {
+    if (skip <= 2) return true;
+    if (skip > 4 || next + skip >= words.length) return false;
+    for (var at = next; at < next + skip; at++) {
+      if (!_shortFunctionWords.contains(words[at].normalized)) return false;
+    }
+    // More than two omissions require three exact consecutive words,
+    // including a lexical anchor. Skipped words are never marked matched.
+    var offset = i;
+    var hasLexical = false;
+    for (var at = next + skip; at < next + skip + 3; at++) {
+      final length = _match(at, heard, offset);
+      if (length == 0) return false;
+      if (words[at].normalized.length >= 4 &&
+          !_shortFunctionWords.contains(words[at].normalized)) hasLexical = true;
+      offset += length;
+    }
+    return hasLexical;
+  }
+
   int _match(int at, List<String> heard, int i) {
     if (at < 0 || at >= words.length || i >= heard.length) return 0;
     for (final form in _forms[at]) {
@@ -433,6 +488,13 @@ class ContextualScriptTracker {
         continue;
       }
       if (adjacentOnly) break;
+      final alias = _contextualAlias(next, heard, i, exactAnchor);
+      if (alias > 0) {
+        cursor = next;
+        i += alias;
+        exactAnchor = false;
+        continue;
+      }
       if (_near(heard[i], words[next].normalized) &&
           (exactAnchor || _match(next + 1, heard, i + 1) > 0)) {
         cursor = next;
@@ -458,7 +520,8 @@ class ContextualScriptTracker {
         continue;
       }
       var found = false;
-      for (var skip = 1; skip <= 2 && next + skip < words.length; skip++) {
+      for (var skip = 1; skip <= 4 && next + skip < words.length; skip++) {
+        if (!_canBridgeShortGap(next, skip, heard, i)) continue;
         final length = _match(next + skip, heard, i);
         if (length > 0 && _match(next + skip + 1, heard, i + length) > 0) {
           cursor = next + skip;

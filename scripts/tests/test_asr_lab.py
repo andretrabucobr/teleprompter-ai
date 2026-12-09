@@ -5,13 +5,19 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from asr_lab import percentile, summarize
+from asr_lab import percentile, summarize, word_error_rate
 
 
 class AsrLabTest(unittest.TestCase):
     def test_percentiles(self):
         self.assertEqual(percentile([10, 20, 30], .5), 20)
         self.assertIsNone(percentile([], .95))
+
+    def test_wer_requires_reference_and_counts_omissions(self):
+        self.assertEqual(word_error_rate('Hoje eu vou ler.', 'Hoje vou ler')['wer'], .25)
+        self.assertEqual(word_error_rate('Ação!', 'acao')['wer'], 0)
+        with self.assertRaises(ValueError):
+            word_error_rate('', 'texto')
 
     def test_trace_reports_gaps_without_calling_coverage_accuracy(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -101,11 +101,12 @@ hr{width:100%;border:0;border-top:1px solid var(--line);margin:0}
 <hr>
 <button id="rec" data-control>Iniciar gravação</button>
 <p class="muted" id="recHelp"></p>
+<div id="route" class="muted" style="overflow-wrap:anywhere;user-select:all"></div>
 <p class="muted">Use uma rede Wi-Fi confiável. A conexão local não é criptografada.</p>
 </aside></main>
 <script>
 'use strict';
-const $=id=>document.getElementById(id), reader=$('reader');let ws=null, paired=false, desired=false, pin='', retry=0, timer, heartbeat, lastPong=0, seq=0, state={}, words=[], oldScript=null, oldIndex=-1, oldHighlight=-1, userScroll=false, scrollTimer, suppressUntil=0;
+const $=id=>document.getElementById(id), reader=$('reader');let ws=null, paired=false, desired=false, pin='', retry=0, timer, heartbeat, seq=0, state={}, words=[], oldScript=null, oldIndex=-1, oldHighlight=-1, userScroll=false, scrollTimer, suppressUntil=0;
 let editRevision=null,pendingEdit=null,editBase='',awaitingSave=false;
 let clientId;try{clientId=sessionStorage.getItem('flowtext-id');}catch(e){}if(!clientId){clientId=Array.from(crypto.getRandomValues(new Uint8Array(20)),v=>v.toString(16).padStart(2,'0')).join('');try{sessionStorage.setItem('flowtext-id',clientId);}catch(e){}}
 try{$('pin').value=sessionStorage.getItem('flowtext-pin')||'';}catch(e){}
@@ -176,7 +177,7 @@ for(const key of ['font','speed']){
   }
 }
 function updatePanel(){
-  document.body.classList.toggle('online',paired);
+  document.body.classList.toggle('online',paired||desired);
   $('percent').textContent=paired&&words.length?Math.min(100,Math.round(((state.readingIndex||0)+1)*100/words.length))+'%':'';
   $('mark').disabled=!paired||!words.length||marks.has(state.readingIndex||0);
   $('seek').disabled=locked||!paired||!words.length;
@@ -192,13 +193,89 @@ function updatePanel(){
 setLock(false);
 
 function status(s){if(!paired){clearTimeout(scrollTimer);userScroll=false;}$('status').textContent=s;document.querySelectorAll('[data-control]').forEach(x=>x.disabled=!paired);if(paired){$('rec').disabled=state.mode!=='camera'||(!state.recording&&!state.allowRemoteRecording);$('mode').disabled=!!state.recording;}updatePanel();syncEditor();}
-function send(type,value){if(!paired||!ws||ws.readyState!==1)return null;const id=++seq;try{ws.send(JSON.stringify({v:1,id,type,value}));return id;}catch(e){return null;}}
-function disconnect(clear=true){if(clear&&editorOpen()&&$('scriptDraft').value!==editBase&&!confirm('Descartar o rascunho não salvo?'))return; if(clear)closeEditor();desired=false;paired=false;clearTimeout(timer);clearInterval(heartbeat);let old=ws;ws=null;if(old)old.close();if(clear){$('pin').value='';try{sessionStorage.removeItem('flowtext-pin');}catch(e){}reader.replaceChildren();words=[];oldScript=null;oldIndex=oldHighlight=-1;state={};marks.clear();showMarks();setLock(false);$('message').textContent='';$('position').textContent='Sem roteiro';}status('Desconectado');}
-function reconnect(){if(!desired)return; if(pendingEdit!==null){pendingEdit=null;awaitingSave=true;}clearTimeout(timer);clearInterval(heartbeat);const old=ws;ws=null;paired=false;if(old)old.close();open();}
-function schedule(){clearTimeout(timer);if(!desired)return;if(pendingEdit!==null){pendingEdit=null;awaitingSave=true;}paired=false;status('Reconectando…');timer=setTimeout(open,Math.min(8000,1000*2**Math.min(retry++,3)));}
-function open(){if(!desired)return;status('Conectando…');const sock=new WebSocket('ws://'+location.host+'/remote');ws=sock;const watchdog=setTimeout(()=>{if(ws===sock&&!paired)sock.close();},8000);sock.onopen=()=>sock.send(JSON.stringify({v:1,type:'pair',pin,clientId}));sock.onmessage=e=>{if(ws!==sock)return;let m;try{m=JSON.parse(e.data)}catch(err){return}if(m.type==='paired'){clearTimeout(watchdog);paired=true;retry=0;lastPong=Date.now();status('Conectado');clearInterval(heartbeat);heartbeat=setInterval(()=>{if(ws!==sock)return;if(Date.now()-lastPong>25000){reconnect();return;}sock.send(JSON.stringify({v:1,type:'ping'}));},8000);}else if(m.type==='pong'){lastPong=Date.now();}else if(m.type==='pair_denied'){disconnect(false);$('message').textContent=m.message||'PIN recusado';}else if(m.type==='busy'){$('message').textContent=m.message;}else if(m.type==='state'&&paired){render(m.state);}else if(m.type==='ack'){if(m.id===pendingEdit){pendingEdit=null;awaitingSave=false;if(m.ok){closeEditor();$('message').textContent='Roteiro salvo no aparelho.';syncEditor();}else{$('message').textContent=m.message||'Não foi possível salvar';syncEditor();}}else if(!m.ok){$('message').textContent=m.message||'Comando recusado';}}};sock.onclose=()=>{clearTimeout(watchdog);if(ws!==sock)return;clearInterval(heartbeat);ws=null;schedule();};sock.onerror=()=>sock.close();}
-function connect(){pin=$('pin').value.trim();if(!/^\d{6}$/.test(pin)){$('message').textContent='Informe o PIN de seis dígitos.';return;}disconnect(false);desired=true;retry=0;$('message').textContent='';try{sessionStorage.setItem('flowtext-pin',pin);}catch(e){}open();}
-$('connect').onclick=connect;$('disconnect').onclick=()=>disconnect();$('pin').onkeydown=e=>{if(e.key==='Enter')connect();};document.addEventListener('visibilitychange',()=>{if(!document.hidden&&desired)reconnect();});window.addEventListener('online',()=>{if(desired)reconnect();});
+function send(type,value){if(!paired||!ws||ws.readyState!==1)return null;const id=++seq;try{ws.send(JSON.stringify({v:1,id,type,value}));return id;}catch(e){lost(ws);return null;}}
+function disconnect(clear=true){if(clear&&editorOpen()&&$('scriptDraft').value!==editBase&&!confirm('Descartar o rascunho não salvo?'))return; if(clear)closeEditor();desired=false;paired=false;clearTimeout(watchdog);clearTimeout(probeTimer);probeTimer=null;
+session=direct=local=route='';$('route').textContent='';
+try{sessionStorage.removeItem('flowtext-session');sessionStorage.removeItem('flowtext-pin');}catch(_){}
+clearTimeout(timer);clearInterval(heartbeat);let old=ws;ws=null;if(old)old.close();if(clear){$('pin').value='';try{sessionStorage.removeItem('flowtext-pin');}catch(e){}reader.replaceChildren();words=[];oldScript=null;oldIndex=oldHighlight=-1;state={};marks.clear();showMarks();setLock(false);$('message').textContent='';$('position').textContent='Sem roteiro';}status('Desconectado');}
+let session='',direct='',local='',route='',probeTimer,watchdog;
+function addresses(m){
+  const ip=String(m.ip||'');
+  const suffix=location.port?':'+location.port:'';
+  if(/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip)&&ip.split('.').every(n=>+n<=255)){
+    direct=ip+suffix;
+    $('route').textContent='Acesso por IP: http://'+direct+'/';
+  }
+  local=/^[a-z0-9-]+\.local$/i.test(m.name||'')?m.name+suffix:'';
+}
+function lost(sock){
+  if(sock!==ws)return;
+  clearTimeout(watchdog);clearTimeout(probeTimer);probeTimer=null;clearInterval(heartbeat);
+  ws=null;paired=false;
+  if(sock)try{sock.close();}catch(_){}
+  if(!desired)return;
+  if(pendingEdit!==null){pendingEdit=null;awaitingSave=true;}
+  clearTimeout(timer);
+  status('Reconectando…');
+  route=route===direct?(local||location.host):(direct||location.host);
+  timer=setTimeout(open,Math.min(8000,600*2**Math.min(retry++,4)));
+}
+function probe(){
+  const sock=ws;
+  if(!desired)return;
+  if(!sock){clearTimeout(timer);open();return;}
+  if(!paired||probeTimer)return;
+  try{
+    sock.send(JSON.stringify({v:1,type:'ping'}));
+    probeTimer=setTimeout(()=>lost(sock),12000);
+  }catch(_){lost(sock);}
+}
+function open(){
+  if(!desired||ws)return;
+  clearTimeout(timer);
+  status(retry?'Reconectando…':'Conectando…');
+  route=route||location.host;
+  let sock;
+  try{sock=new WebSocket('ws://'+route+'/remote?studio=2');}
+  catch(_){lost(null);return;}
+  ws=sock;
+  watchdog=setTimeout(()=>lost(sock),7000);
+  let candidate='',accepted=false;
+  sock.onmessage=e=>{
+    if(ws!==sock)return;
+    let m;try{m=JSON.parse(e.data);}catch(_){return;}
+    if(m.type==='hello'&&!candidate){
+      if(!/^[A-Za-z0-9_-]{24}$/.test(m.session||'')||(session&&session!==m.session)){
+        if(route!==location.host){lost(sock);return;}
+        disconnect(false);
+        $('message').textContent='A sessão mudou. Confira o endereço e informe o PIN atual.';
+        return;
+      }
+      candidate=m.session;
+      try{sock.send(JSON.stringify({v:1,type:'pair',pin,clientId}));}catch(_){lost(sock);}
+    }else if(m.type==='paired'&&candidate){
+      accepted=true;
+      session=candidate;addresses(m);
+      try{sessionStorage.setItem('flowtext-session',session);sessionStorage.setItem('flowtext-pin',pin);}catch(_){}
+    }else if(m.type==='pong'&&paired){
+      clearTimeout(probeTimer);probeTimer=null;addresses(m);
+    }else if(m.type==='pair_denied'){
+      disconnect(false);$('message').textContent=m.message||'PIN recusado';
+    }else if(m.type==='busy'){
+      disconnect(false);$('message').textContent='Outro controle conectado. Libere-o antes de tentar novamente.';
+    }else if(m.type==='state'&&accepted){
+      if(!paired){
+        clearTimeout(watchdog);paired=true;retry=0;
+        heartbeat=setInterval(probe,6000);
+      }
+      render(m.state);
+    }else if(m.type==='ack'){if(m.id===pendingEdit){pendingEdit=null;awaitingSave=false;if(m.ok){closeEditor();$('message').textContent='Roteiro salvo no aparelho.';syncEditor();}else{$('message').textContent=m.message||'Não foi possível salvar';syncEditor();}}else if(!m.ok){$('message').textContent=m.message||'Comando recusado';}}
+  };
+  sock.onclose=()=>lost(sock);
+  sock.onerror=()=>lost(sock);
+}
+function connect(saved=''){pin=$('pin').value.trim();if(!/^\d{6}$/.test(pin)){$('message').textContent='Informe o PIN de seis dígitos.';return;}disconnect(false);desired=true;retry=0;$('message').textContent='';session=typeof saved==='string'?saved:'';open();}
+$('connect').onclick=connect;$('disconnect').onclick=()=>disconnect();$('pin').onkeydown=e=>{if(e.key==='Enter')connect();};document.addEventListener('visibilitychange',()=>{if(!document.hidden)probe();});window.addEventListener('online',probe);window.addEventListener('pageshow',probe);
 function editorOpen(){return !$('scriptEditor').hidden;}
 function closeEditor(){$('scriptEditor').hidden=true;$('scriptDraft').value='';editRevision=null;editBase='';pendingEdit=null;awaitingSave=false;}
 function loadEditor(){editRevision=state.scriptRevision;editBase=state.script||'';$('scriptDraft').value=editBase;pendingEdit=null;awaitingSave=false;syncEditor();}
@@ -234,6 +311,6 @@ if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
 if(e.key.toLowerCase()==='f'){$('focusMode').click();return;}
 if(!paired)return;
 if(e.key.toLowerCase()==='m'){$('mark').click();return;}
-if(e.target.tagName==='BUTTON'&&e.key===' ')return;if(locked&&e.target===reader&&['PageUp','PageDown','Home','End'].includes(e.key)){e.preventDefault();return;}if(e.key===' '){e.preventDefault();$('play').click();}else if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();send('seek_paragraph',e.key==='ArrowUp'?-1:1);}});status('Desconectado');if(/^\d{6}$/.test($('pin').value))connect();
+if(e.target.tagName==='BUTTON'&&e.key===' ')return;if(locked&&e.target===reader&&['PageUp','PageDown','Home','End'].includes(e.key)){e.preventDefault();return;}if(e.key===' '){e.preventDefault();$('play').click();}else if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();send('seek_paragraph',e.key==='ArrowUp'?-1:1);}});status('Desconectado');try{const saved=sessionStorage.getItem('flowtext-session');if(saved&&/^\d{6}$/.test($('pin').value))connect(saved);}catch(_){}
 </script></body></html>
 ''';

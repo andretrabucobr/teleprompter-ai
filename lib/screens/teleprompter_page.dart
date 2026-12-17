@@ -1381,7 +1381,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build43_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build44_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {

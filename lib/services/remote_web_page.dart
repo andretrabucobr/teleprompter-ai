@@ -3,40 +3,40 @@ const remoteWebPage = r'''
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlowText Remote Studio</title>
 <style>
 *{box-sizing:border-box}
-:root{color-scheme:dark;--mint:#65edc1;--line:#303941;--soft:#a6b6c0;--panel:#171e24}
-body{margin:0;background:#0d1217;color:#eff5f8;font:15px/1.45 system-ui,sans-serif}
+:root{color-scheme:dark;--brand:#D1D93F;--on-brand:#171B06;--background:#111519;--line:#333842;--soft:#aab4c1;--panel:#1b1e25}
+body{margin:0;background:var(--background);color:#eff5f8;font:15px/1.45 system-ui,sans-serif}
 header,.row,#pair,#progress,#controls,#editActions,.steps{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 header,.row,#progress{justify-content:space-between}
-header{padding:15px max(2vw,16px);border-bottom:1px solid var(--line);background:#11181e}
+header{padding:15px max(2vw,16px);border-bottom:1px solid var(--line);background:var(--background)}
 h1,h2,p{margin:0}h1{font-size:20px;letter-spacing:-.6px}h2{font-size:16px}
-.brand{display:flex;gap:12px;align-items:center}.brand svg{color:var(--mint);width:35px;height:35px}
+.brand{display:flex;gap:12px;align-items:center}.brand svg{color:var(--brand);width:35px;height:35px}
 small,.muted,#status{color:var(--soft);font-size:13px}
 #status{border-radius:20px;background:#232c34;padding:6px 12px}
-.online #status,#percent,output{color:var(--mint);font-variant-numeric:tabular-nums}
+.online #status,#percent,output{color:var(--brand);font-variant-numeric:tabular-nums}
 .online #pin,.online #connect,body:not(.online) #disconnect{display:none}
 main{padding:20px;display:grid;grid-template-columns:minmax(0,1fr) 304px;gap:18px;max-width:1640px;margin:auto;align-items:start}
 section,aside{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
 aside{display:grid;gap:16px}
 button,input,select,textarea{font:inherit}
-button,select,#pin,textarea{color:inherit;background:#222d36;border:1px solid #394651;border-radius:9px;padding:9px 13px;min-height:42px}
+button,select,#pin,textarea{color:inherit;background:#343943;border:1px solid #545b66;border-radius:9px;padding:9px 13px;min-height:42px}
 button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;font-size:14px;cursor:pointer}
-button:hover:enabled{background:#33434f;border-color:#7b939f}
+button:hover:enabled{background:#454b57;border-color:#7b939f}
 button:active:enabled{transform:translateY(1px)}
-:focus-visible{outline:3px solid #8bcfff;outline-offset:3px}
+:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
 :disabled{opacity:.45;cursor:default}
-button.primary{background:var(--mint);color:#072a20;border-color:transparent}
-button.primary:hover:enabled{background:#a0ffde}
-button[aria-pressed=true]{color:var(--mint);background:#173e36;border-color:#317a68}
+button.primary{background:var(--brand);color:var(--on-brand);border-color:transparent}
+button.primary:hover:enabled{background:var(--brand);box-shadow:0 0 0 2px var(--on-brand),0 0 0 3px var(--brand)}
+button[aria-pressed=true]{color:var(--brand);background:var(--on-brand);border-color:var(--brand)}
 button svg{width:18px;height:18px;flex:none}
-#pin{max-width:160px}#reader{height:clamp(255px,calc(100dvh - 365px),900px);margin:14px 0;background:#080c10;border:1px solid #29333b;border-radius:12px;overflow:auto;overscroll-behavior:contain;padding:0 5%;text-align:center;font-size:28px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;touch-action:pan-y;scrollbar-color:#425461 transparent}
+#pin{max-width:160px}#reader{height:clamp(255px,calc(100dvh - 365px),900px);margin:14px 0;background:#070809;border:1px solid #29333b;border-radius:12px;overflow:auto;overscroll-behavior:contain;padding:0 5%;text-align:center;font-size:28px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;touch-action:pan-y;scrollbar-color:#425461 transparent}
 #reader:before,#reader:after{content:'';display:block;height:36%}#reader:after{height:64%}
 #reader:empty:before{height:100%;display:grid;place-items:center;content:'Conecte o aparelho pelo PIN para visualizar o roteiro.';font-size:17px;color:var(--soft)}
 .online #reader:empty:before{content:'Aguardando roteiro…'}
-#reader span{cursor:pointer}#reader span:hover{background:#33444e}
+#reader span{cursor:pointer}#reader span:not(.active):hover{background:#33444e}
 #reader.locked{overflow:hidden;touch-action:auto}#reader.locked span{cursor:default}
-.read{color:#90a0ab}.active{background:var(--mint);color:#06291f;border-radius:4px}.target{outline:1px solid var(--mint);border-radius:4px}
+.read{color:#90a0ab}.active{background:var(--brand);color:var(--on-brand);border-radius:4px}.target{outline:1px solid var(--brand);border-radius:4px}
 #progress{font-size:14px;font-variant-numeric:tabular-nums}#percent{margin-right:auto}
-input{accent-color:var(--mint)}input[type=range]{width:100%;margin:0;height:28px;cursor:pointer}
+input{accent-color:var(--brand)}input[type=range]{width:100%;margin:0;height:28px;cursor:pointer}
 #controls{justify-content:center;gap:6px;margin:8px 0 14px}
 #controls button{min-height:48px}#play{min-width:130px;font-size:16px}#play:before{content:'';border:7px solid transparent;border-left:11px solid currentColor;border-right:0}
 #play.running:before{border:0;border-inline:4px solid;height:14px;width:4px}

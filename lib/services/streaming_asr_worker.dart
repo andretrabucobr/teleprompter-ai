@@ -199,6 +199,7 @@ class StreamingAsrWorker implements AsrWorker {
   int? _firstHypothesisMs;
   int _startupMs = 0;
   int _warmupMs = 0;
+  int _vadWarmMs = 0;
   int? _firstDecodeMs;
   int _threads = 2;
   String _modelId = 'unknown';
@@ -237,6 +238,7 @@ class StreamingAsrWorker implements AsrWorker {
           _running = true;
           _following = true;
           _startupMs = startup.elapsedMilliseconds;
+          _vadWarmMs = event['vadWarmMs'] as int? ?? 0;
           _warmupMs = event['warmupMs'] as int? ?? 0;
           _clock..reset()..start();
           voiceTrace.add('asr_ready', {'startup_ms': _startupMs, 'warmup_ms': _warmupMs, 'threads': _threads, 'model': files.modelId,
@@ -520,7 +522,9 @@ class StreamingAsrWorker implements AsrWorker {
     _resetPcm();
     _commands?.send(<String, Object>{'type': 'reset', 'epoch': _epoch});
     _following = true;
-    voiceTrace.add('asr_resume', {'model': _modelId, 'threads': _threads, 'epoch': _epoch});
+    voiceTrace.add('asr_resume', {'model': _modelId, 'threads': _threads, 'epoch': _epoch,
+      'startup_ms': _startupMs, 'warmup_ms': _warmupMs, 'vad_warm_ms': _vadWarmMs,
+      'vad_prepared': _neuralAvailable && !_neuralFailed});
   }
 
   void _resetPcm() {
@@ -623,11 +627,42 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
     } finally {
       warmStream.free();
     }
+    // Inicialize também o Silero antes de liberar a captura. O áudio
+    // sintético nunca entra no WAV, na fila de leitura ou no alinhador.
+    final vadWarm = Stopwatch()..start();
+    final path = config['vadPath'] as String?;
+    if (path == null) {
+      shadowUnavailable = true;
+      events.send({'type': 'vad_shadow_status', 'state': 'asset_missing'});
+    } else {
+      try {
+        shadowVad = sherpa.VoiceActivityDetector(
+          config: sherpa.VadModelConfig(
+            sileroVad: sherpa.SileroVadModelConfig(
+              model: path, threshold: .5, minSilenceDuration: .44,
+              minSpeechDuration: .10, maxSpeechDuration: 20,
+            ),
+            numThreads: 1, debug: false,
+          ),
+          bufferSizeInSeconds: 30,
+        );
+        shadowVad.acceptWaveform(Float32List(1600));
+        shadowVad.isDetected();
+        shadowVad.reset();
+        events.send({'type': 'vad_shadow_status', 'state': 'ready'});
+      } catch (error) {
+        shadowUnavailable = true;
+        shadowVad?.free();
+        shadowVad = null;
+        events.send({'type': 'vad_shadow_status', 'state': 'fallback', 'message': '$error'});
+      }
+    }
+    vadWarm.stop();
     // Uma sessão nova impede que o silêncio de aquecimento afete o cursor.
     stream = recognizer.createStream();
     stream.setOption(key: 'language', value: 'pt-BR');
     events.send(<String, Object>{'type': 'ready', 'port': commands.sendPort,
-      'warmupMs': warmup.elapsedMilliseconds});
+      'warmupMs': warmup.elapsedMilliseconds, 'vadWarmMs': vadWarm.elapsedMilliseconds});
     var lastPartial = '';
     var lastTimedSignature = '';
     final endpointGuard = AsrEndpointGuard();
@@ -691,25 +726,6 @@ Future<void> _streamingIsolateMain(Map<String, Object> config) async {
         // Heartbeats keep the control state fresh; diagnostic reports stay sparse.
         if (event['shadowVad'] == true && !shadowUnavailable) {
           try {
-            if (shadowVad == null) {
-              final path = config['vadPath'] as String?;
-              if (path == null) {
-                shadowUnavailable = true;
-                events.send({'type': 'vad_shadow_status', 'state': 'asset_missing'});
-              } else {
-                shadowVad = sherpa.VoiceActivityDetector(
-                  config: sherpa.VadModelConfig(
-                    sileroVad: sherpa.SileroVadModelConfig(
-                      model: path, threshold: .5, minSilenceDuration: .44,
-                      minSpeechDuration: .10, maxSpeechDuration: 20,
-                    ),
-                    numThreads: 1, debug: false,
-                  ),
-                  bufferSizeInSeconds: 30,
-                );
-                events.send({'type': 'vad_shadow_status', 'state': 'ready'});
-              }
-            }
             final vad = shadowVad;
             if (vad != null) {
               final vadClock = Stopwatch()..start();

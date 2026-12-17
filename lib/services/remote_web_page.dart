@@ -91,6 +91,7 @@ hr{width:100%;border:0;border-top:1px solid var(--line);margin:0}
 </section>
 <aside>
 <div class="row"><h2>Apresentador</h2></div>
+<div id="voiceReady" class="muted" role="status" hidden></div>
 <label class="row">Modo<select id="mode" data-control><option value="voice">Voz</option><option value="speed">Velocidade</option></select></label>
 <div><label class="row" for="font">Fonte <output id="fontOut">36</output></label><div class="steps"><input type="range" id="font" min="12" max="200" value="36" data-control></div></div>
 <div><label class="row" for="speed">Velocidade <output id="speedOut">40</output></label><div class="steps"><input type="range" id="speed" min="10" max="140" value="40" data-control></div></div>
@@ -177,6 +178,10 @@ for(const key of ['font','speed']){
   }
 }
 function updatePanel(){
+  const voice=$('voiceReady');
+  voice.hidden=!paired||state.scrollMode!=='voice';
+  const detail=state.voiceListening?'Voz · Escutando':state.voicePreparing?'Voz · Preparando…':state.voicePrepared?'Voz · Motor pronto':'Voz · Em espera';
+  if(voice.textContent!==detail)voice.textContent=detail;
   document.body.classList.toggle('online',paired||desired);
   $('percent').textContent=paired&&words.length?Math.min(100,Math.round(((state.readingIndex||0)+1)*100/words.length))+'%':'';
   $('mark').disabled=!paired||!words.length||marks.has(state.readingIndex||0);

@@ -23,7 +23,7 @@ class VoiceTrace {
 
   Future<Directory> _folder() => _folderFuture ??= () async {
     final base = _directory ?? await getApplicationSupportDirectory();
-    return Directory('${base.path}/flowtext_diagnostic_v44').create(recursive: true);
+    return Directory('${base.path}/flowtext_diagnostic_v45').create(recursive: true);
   }();
 
   /// Periodic checkpoint in private storage. The JSON is published only
@@ -68,7 +68,7 @@ class VoiceTrace {
     final file = File('${dir.path}/checkpoint.json');
     if (!await file.exists()) return false;
     final data = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-    if (data['schema'] != 1 || data['build'] != '0.10.0+44') return false;
+    if (data['schema'] != 1 || data['build'] != '0.10.0+45') return false;
     final events = (data['events'] as List).cast<Map<String, dynamic>>();
     if (events.isEmpty) return false;
     _startedAt = data['started_utc'] as String?;
@@ -84,7 +84,7 @@ class VoiceTrace {
     if (audio != null) {
       _audioSamples = (audio['sample_count'] as int).clamp(0, _maxAudioSamples).toInt();
       _audioTruncated = audio['truncated'] == true;
-      _audioPath = '${dir.path}/flowtext_build44_audio.wav';
+      _audioPath = '${dir.path}/flowtext_build45_audio.wav';
       if (await File(_audioPath!).exists()) {
         try {
           // Even a finalized checkpoint may have a partial trailing write.
@@ -169,7 +169,7 @@ class VoiceTrace {
     _startedAt = DateTime.now().toUtc().toIso8601String();
 
     if (recordAudio) {
-      _audioPath = '${folder.path}/flowtext_build44_audio.wav';
+      _audioPath = '${folder.path}/flowtext_build45_audio.wav';
       try {
         if (await File(_audioPath!).exists()) await File(_audioPath!).delete();
         _audioWriter = await WavPcmWriter.open(_audioPath!, sampleRate: _sampleRate);
@@ -182,7 +182,7 @@ class VoiceTrace {
 
     enabled = true;
     add('trace_start', {
-      'build': '0.10.0+44',
+      'build': '0.10.0+45',
       'os': Platform.operatingSystem,
       'os_version': Platform.operatingSystemVersion,
       'logical_processors': Platform.numberOfProcessors,
@@ -298,7 +298,7 @@ class VoiceTrace {
             'sample_count': _audioSamples,
             'duration_ms': _audioSamples * 1000 / _sampleRate,
             'truncated': _audioTruncated,
-            'file': 'flowtext_build44_audio.wav',
+            'file': 'flowtext_build45_audio.wav',
           });
         }
       } catch (e) {
@@ -322,12 +322,12 @@ class VoiceTrace {
 
   Map<String, Object?> _exportData() => {
     'schema': 1,
-    'build': '0.10.0+44',
+    'build': '0.10.0+45',
     'started_utc': _startedAt,
     'timeline_origin_us': _originUs,
     'dropped_events': _dropped,
     'audio': _audioPath == null ? null : {
-      'file': 'flowtext_build44_audio.wav',
+      'file': 'flowtext_build45_audio.wav',
       'format': 'PCM16 mono 16000 Hz',
       'sample_count': _audioSamples,
       'duration_ms': _audioSamples * 1000 / _sampleRate,

@@ -50,7 +50,7 @@ void main() {
       trace.checkpoint(force: true),
       trace.checkpoint(force: true),
     ]);
-    final file = File('${dir.path}/flowtext_diagnostic_v44/checkpoint.json');
+    final file = File('${dir.path}/flowtext_diagnostic_v45/checkpoint.json');
     final activeCheckpoint = await file.readAsString();
     // Close the original descriptor to simulate process exit, then restore
     // the last checkpoint from before exit (including unclosed capture).

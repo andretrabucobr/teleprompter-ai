@@ -36,7 +36,8 @@ enum PrompterMode { external, camera }
 enum ScrollMode { speed, voice }
 
 class TeleprompterPage extends StatefulWidget {
-  const TeleprompterPage({super.key});
+  const TeleprompterPage({super.key, this.startupBuilder});
+  final Widget Function(String status, VoidCallback? skip)? startupBuilder;
 
   @override
   State<TeleprompterPage> createState() => _TeleprompterPageState();
@@ -50,6 +51,44 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   bool _checkpointWarning = false;
   bool _permissionSetupRunning = false;
   bool _restoring = true;
+  late bool _opening;
+  Timer? _startupLimit;
+  bool _preparingAtLaunch = false;
+
+  void _finishOpening() {
+    if (!mounted || !_opening || !_scriptLoaded) return;
+    _startupLimit?.cancel();
+    setState(() => _opening = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _foreground) unawaited(_setupInitialPermissions());
+    });
+  }
+
+  Future<void> _prepareAtLaunch() async {
+    _preparingAtLaunch = true;
+    _voiceStatus = 'Preparando reconhecimento de voz…';
+    final clock = Stopwatch()..start();
+    try {
+      await _capture.prepareVoice();
+    } catch (_) {
+      // O Play ainda pode tentar a inicialização normal.
+    } finally {
+      if (mounted) {
+        setState(() {
+          _preparingAtLaunch = false;
+          if (!_capture.voicePrepared && !_capture.running && !_playPending &&
+              _scrollMode == ScrollMode.voice && _foreground) {
+            _voiceStatus = 'Voz não preparada. Toque em Iniciar para tentar novamente.';
+          }
+        });
+        voiceTrace.add('startup_voice_result', {
+          'ready': _capture.voicePrepared, 'elapsed_ms': clock.elapsedMilliseconds,
+        });
+        _broadcast();
+        _finishOpening();
+      }
+    }
+  }
   bool _resumeCameraPreview = false;
   Future<void>? _backgroundPause;
 
@@ -259,15 +298,18 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _voiceMotionTicker = createTicker(_stepVoiceMotion);
     WidgetsBinding.instance.addObserver(this);
     _script.addListener(_scriptChanged);
-    if (_foreground && _scrollMode == ScrollMode.voice) {
-      unawaited(_capture.prepareVoice());
-    }
+    _opening = widget.startupBuilder != null;
     _load();
   }
 
   Future<void> _load() async {
     try {
       final savedSession = await _sessionStore.load();
+      if (!mounted) return;
+      // Reutiliza o mesmo cache do Play. Não cria um segundo motor na abertura.
+      if (_foreground && savedSession?['scrollMode'] != 'speed') {
+        unawaited(_prepareAtLaunch());
+      }
       var recoveredDiagnostic = false;
       try { recoveredDiagnostic = await voiceTrace.restore(); }
       catch (e) { if (mounted) _notice('Não foi possível recuperar o diagnóstico: $e'); }
@@ -304,12 +346,15 @@ class _TeleprompterPageState extends State<TeleprompterPage>
         _checkpointTimer = Timer.periodic(const Duration(seconds: 2), (_) {
           unawaited(_saveCheckpoint());
         });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) unawaited(_setupInitialPermissions());
-        });
         _broadcast();
-        if (_foreground && _scrollMode == ScrollMode.voice && !_playPending && !_playing) {
-          unawaited(_capture.prepareVoice());
+        if (!_opening) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_setupInitialPermissions());
+          });
+        } else if (!_preparingAtLaunch || _scrollMode == ScrollMode.speed) {
+          _finishOpening();
+        } else {
+          _startupLimit = Timer(const Duration(seconds: 25), _finishOpening);
         }
       }
     }
@@ -526,6 +571,8 @@ class _TeleprompterPageState extends State<TeleprompterPage>
         'readingIndex': _focusIndex,
         'anticipationWords': 0, // sem previsão: avança só na palavra confirmada
         'recording': _recording,
+        'voicePreparing': _preparingAtLaunch,
+        'voicePrepared': _capture.voicePrepared,
         'voiceListening': _capture.followingVoice || _speech.running,
       };
 
@@ -1381,7 +1428,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     try {
       final json = voiceTrace.exportJson();
       final dir = await Directory.systemTemp.createTemp('flowtext_trace_');
-      final file = await File('${dir.path}/flowtext_build44_log.json').writeAsString(json, flush: true);
+      final file = await File('${dir.path}/flowtext_build45_log.json').writeAsString(json, flush: true);
       final files = <XFile>[XFile(file.path)];
       final audioPath = voiceTrace.audioPath;
       if (audioPath != null && await File(audioPath).exists() && await File(audioPath).length() > 44) {
@@ -1945,6 +1992,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _recordingBusy = false;
     _syncScreenAwake();
     _ticker?.cancel();
+    _startupLimit?.cancel();
     _voiceMotionTicker.dispose();
     _saveTimer?.cancel();
     _fullScreenControlsTimer?.cancel();
@@ -1962,7 +2010,16 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => Stack(fit: StackFit.expand, children: [
+    ExcludeFocus(excluding: _opening, child: ExcludeSemantics(
+      excluding: _opening, child: IgnorePointer(ignoring: _opening, child: _studio()))),
+    if (_opening) widget.startupBuilder!(
+      !_scriptLoaded ? 'Abrindo roteiro…' : 'Preparando reconhecimento de voz…',
+      _scriptLoaded ? _finishOpening : null,
+    ),
+  ]);
+
+  Widget _studio() => PopScope(
         canPop: !_fullScreen,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop && _fullScreen) _exitFullScreen();

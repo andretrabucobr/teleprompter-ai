@@ -72,6 +72,7 @@ class SpeechFollowService {
           }
         },
       );
+      if (_disposed) return false;
       if (!ready) {
         _wantsListening = false;
         onError('Microfone/reconhecimento de voz indisponível ou sem permissão.');
@@ -170,7 +171,9 @@ class SpeechFollowService {
   }
 
   Future<void> dispose() async {
-    await stop();
+    if (_disposed) return;
+    // A tela já está sendo desmontada. Não publique "parado" durante dispose.
     _disposed = true;
+    await stop();
   }
 }

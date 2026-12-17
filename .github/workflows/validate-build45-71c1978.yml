@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   android:
-    if: github.event.deleted == false && github.event.before == '71c1978e82a2c784b07707210fc3a8637103b1de'
+    if: github.event.deleted == false && github.event.before == '8428bc12f3b3eb469339243255f97634a983a9e5'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

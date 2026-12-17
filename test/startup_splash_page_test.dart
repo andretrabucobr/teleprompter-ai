@@ -7,10 +7,17 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(home: StartupSplashPage()),
     );
-    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
-    expect(scaffold.backgroundColor, Colors.black);
-    expect(find.byKey(const ValueKey('startup-logo')), findsOneWidget);
-    // Cancela o timer sem precisar inicializar plugins do leitor no teste.
+    // O leitor já está montado atrás da abertura durante a pré-carga.
+    // Verifique a superfície que contém a logo, não o Scaffold do leitor.
+    final cover = find.byType(StartupCover);
+    expect(cover, findsOneWidget);
+    final logo = find.descendant(
+      of: cover,
+      matching: find.byKey(const ValueKey('startup-logo')),
+    );
+    expect(logo, findsOneWidget);
+    final surface = find.ancestor(of: logo, matching: find.byType(Material)).first;
+    expect(tester.widget<Material>(surface).color, Colors.black);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

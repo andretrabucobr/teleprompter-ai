@@ -408,7 +408,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   /// gravação. Solicitações são serializadas para uma desativação não ser
   /// sobrescrita por uma ativação assíncrona que terminou depois.
   void _syncScreenAwake() {
-    final enable = ScreenAwakePolicy.shouldKeepAwake(
+    final enable = (_foreground && _remoteConnected) || ScreenAwakePolicy.shouldKeepAwake(
       foreground: _foreground,
       fullScreen: _fullScreen,
       playing: _playing,
@@ -1466,7 +1466,9 @@ class _TeleprompterPageState extends State<TeleprompterPage>
       onCommand: _onRemoteCommand,
       currentState: _snapshot,
       onConnection: (connected) {
-        if (mounted) setState(() => _remoteConnected = connected);
+        if (!mounted) return;
+        setState(() => _remoteConnected = connected);
+        _syncScreenAwake();
       },
     );
     try {
@@ -1507,9 +1509,19 @@ class _TeleprompterPageState extends State<TeleprompterPage>
                 if (pairing.webHost != null) ...[
                   const Text('Salve este endereço nos favoritos. Se a rede bloquear nomes .local, use o endereço alternativo.'),
                   SelectableText(pairing.fallbackWebUrl),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy),
+                    label: const Text('Copiar endereço por IP'),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: pairing.fallbackWebUrl));
+                      if (mounted) _notice('Endereço por IP copiado.');
+                    },
+                  ),
                 ] else
                   const Text('A porta é fixa quando disponível. Para manter o endereço em todas as sessões, reserve o IP no roteador.'),
                 const SizedBox(height: 8),
+                const Text('Se mudar de rede, reabra esta tela para consultar o IP atual. '
+                    'Com o controle conectado, a tela permanece ligada enquanto o app estiver em primeiro plano.'),
                 const Text('QR para abrir no navegador (sem PIN):'),
                 Container(
                   color: Colors.white,
@@ -1854,6 +1866,9 @@ class _TeleprompterPageState extends State<TeleprompterPage>
         state == AppLifecycleState.paused) {
       unawaited(_saveCheckpoint(force: true));
     }
+    if (state == AppLifecycleState.resumed && _host?.isRunning == true) {
+      unawaited(_host!.refreshNetwork(forceAnnouncement: true));
+    }
     if (state == AppLifecycleState.paused && _backgroundPause == null) {
       // A permissão do sistema pode levar a Activity ao background. Não
       // reinicialize uma sessão ainda inexistente durante o onboarding.
@@ -1922,6 +1937,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     WidgetsBinding.instance.removeObserver(this);
     _checkpointTimer?.cancel();
     _foreground = false;
+    _remoteConnected = false;
     _fullScreen = false;
     _playing = false;
     _recording = false;

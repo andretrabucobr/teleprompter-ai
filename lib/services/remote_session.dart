@@ -61,6 +61,10 @@ class RemoteHost {
   Future<void> _commandQueue = Future<void>.value();
   String? _localIp;
   String? _webHost;
+  Timer? _networkTimer;
+  Future<void>? _refreshing;
+  bool _lostNetwork = false;
+  String? _sessionId;
   int _invalidAttempts = 0;
 
   bool get isRunning => _server != null;
@@ -70,7 +74,11 @@ class RemoteHost {
       : PairingInfo(_localIp!, _server!.port, _pin!, webHost: _webHost);
 
   Future<PairingInfo> start() async {
-    if (pairing != null) return pairing!;
+    if (pairing != null) {
+      await refreshNetwork(forceAnnouncement: _webHost == null || !hasController);
+      if (_lostNetwork || pairing == null) throw StateError('Verifique a conexão Wi-Fi.');
+      return pairing!;
+    }
     final ip = await _findLocalIpv4();
     if (ip == null) throw StateError('Conecte o aparelho a uma rede Wi-Fi local.');
     try {
@@ -78,6 +86,10 @@ class RemoteHost {
     } on SocketException {
       _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     }
+    final owner = _server!;
+    final random = Random.secure();
+    _sessionId = base64Url.encode(List<int>.generate(18, (_) => random.nextInt(256)));
+    _lostNetwork = false;
     _localIp = ip;
     _pin = (100000 + Random.secure().nextInt(900000)).toString();
     _invalidAttempts = 0;
@@ -98,7 +110,11 @@ class RemoteHost {
       }
       try {
         final socket = await WebSocketTransformer.upgrade(request);
-        _listen(socket);
+        if (!identical(owner, _server)) {
+          await socket.close();
+          return;
+        }
+        _listen(socket, studio: request.uri.queryParameters['studio'] == '2');
       } catch (_) {
         try {
           request.response.statusCode = HttpStatus.badRequest;
@@ -106,18 +122,53 @@ class RemoteHost {
         } catch (_) { /* a negociação pode ter encerrado a resposta */ }
       }
     });
-    if (Platform.isAndroid) {
-      try {
-        final name = await _lanNameChannel.invokeMethod<String>('start',
-          {'ip': ip, 'port': _server!.port}).timeout(const Duration(seconds: 8));
-        if (name != null && RegExp(r'^[a-zA-Z0-9-]+\.local\.?$').hasMatch(name)) {
-          _webHost = name.endsWith('.') ? name.substring(0, name.length - 1) : name;
-        }
-      } catch (_) {
-        _webHost = null;
-      }
-    }
+    await refreshNetwork(forceAnnouncement: true);
+    if (!identical(owner, _server)) throw StateError('Pareamento encerrado.');
+    _networkTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      unawaited(refreshNetwork());
+    });
     return pairing!;
+  }
+
+  Future<void> refreshNetwork({bool forceAnnouncement = false}) async {
+    final owner = _server;
+    if (owner == null) return;
+    final pending = _refreshing;
+    if (pending != null) {
+      await pending;
+      if (!forceAnnouncement || !identical(owner, _server)) return;
+    }
+    final task = _refresh(owner, forceAnnouncement);
+    _refreshing = task;
+    try {
+      await task;
+    } finally {
+      if (identical(_refreshing, task)) _refreshing = null;
+    }
+  }
+
+  Future<void> _refresh(HttpServer owner, bool force) async {
+    try {
+      final ip = await _findLocalIpv4();
+      if (!identical(owner, _server)) return;
+      if (ip == null) {
+        _lostNetwork = true;
+        _webHost = null;
+        return;
+      }
+      final changed = _lostNetwork || ip != _localIp;
+      _lostNetwork = false;
+      _localIp = ip;
+      if (!Platform.isAndroid || (!changed && !force && _webHost != null)) return;
+      if (changed) _webHost = null;
+      final name = await _lanNameChannel.invokeMethod<String>('start',
+        {'ip': ip, 'port': owner.port}).timeout(const Duration(seconds: 8));
+      if (!identical(owner, _server)) return;
+      _webHost = name != null && RegExp(r'^[a-zA-Z0-9-]+\.local\.?$').hasMatch(name)
+          ? name.replaceFirst(RegExp(r'\.$'), '') : null;
+    } catch (_) {
+      if (identical(owner, _server)) _webHost = null;
+    }
   }
 
   static Future<String?> _findLocalIpv4() async {
@@ -125,6 +176,13 @@ class RemoteHost {
       type: InternetAddressType.IPv4,
       includeLoopback: false,
     );
+    // Prefer Wi-Fi over a VPN or cellular interface with a private IP.
+    for (final nic in interfaces) {
+      if (!RegExp(r'^(wlan\d+|en0|wifi\d*)$').hasMatch(nic.name)) continue;
+      for (final address in nic.addresses) {
+        if (!address.address.startsWith('169.254.')) return address.address;
+      }
+    }
     final ips = [for (final nic in interfaces) ...nic.addresses.map((a) => a.address)]
         .where((ip) => !ip.startsWith('169.254.'))
         .toList();
@@ -144,13 +202,15 @@ class RemoteHost {
     } catch (_) { /* conexão interrompida */ }
   }
 
-  void _listen(WebSocket socket) {
+  void _listen(WebSocket socket, {required bool studio}) {
     var authorized = false;
     var lastId = 0;
     final authTimeout = Timer(const Duration(seconds: 10), () {
       if (!authorized) socket.close(WebSocketStatus.policyViolation);
     });
-    socket.pingInterval = const Duration(seconds: 10);
+    final session = _sessionId;
+    if (studio) _send(socket, {'type': 'hello', 'session': session});
+    socket.pingInterval = const Duration(seconds: 20);
     socket.listen((data) async {
       if (data is! String || data.length > (authorized ? 650000 : 8192)) {
         await socket.close(WebSocketStatus.policyViolation);
@@ -177,6 +237,10 @@ class RemoteHost {
       }
       if (!authorized) {
         final clientId = command['clientId'];
+        if (session != _sessionId) {
+          await socket.close(WebSocketStatus.policyViolation);
+          return;
+        }
         if (type != 'pair' || _invalidAttempts >= 15 || command['pin'] != _pin || _pin == null) {
           _invalidAttempts++;
           _send(socket, {'type': 'pair_denied', 'message': 'PIN inválido ou sessão encerrada'});
@@ -196,13 +260,13 @@ class RemoteHost {
         _controllerId = validId ? clientId as String : null;
         _invalidAttempts = 0;
         if (previous != null) unawaited(previous.close().then<void>((_) {}, onError: (Object _) {}));
-        _send(socket, {'type': 'paired'});
+        _send(socket, {'type': 'paired', if (studio) ...{'ip': _localIp, 'name': _webHost}});
         sendState();
         onConnection?.call(true);
         return;
       }
       if (!identical(_controller, socket)) return;
-      if (type == 'ping') { _send(socket, {'type': 'pong'}); return; }
+      if (type == 'ping') { _send(socket, {'type': 'pong', if (studio) ...{'ip': _localIp, 'name': _webHost}}); return; }
       if (type is! String || !const {
         'play', 'pause', 'reset', 'seek', 'set_speed', 'set_font_size',
         'set_mirror', 'record_start', 'record_stop', 'seek_word',
@@ -255,6 +319,11 @@ class RemoteHost {
   Future<void> stop() async {
     final peer = _controller;
     _controller = null;
+    _networkTimer?.cancel();
+    _networkTimer = null;
+    final server = _server;
+    _server = null;
+    _sessionId = null;
     _pin = null;
     _controllerId = null;
     _localIp = null;
@@ -263,9 +332,12 @@ class RemoteHost {
       try { await _lanNameChannel.invokeMethod<void>('stop').timeout(const Duration(seconds: 3)); } catch (_) {}
     }
     onConnection?.call(false);
-    if (peer != null) await peer.close();
-    await _server?.close(force: true);
-    _server = null;
+    if (peer != null) {
+      try {
+        await peer.close().timeout(const Duration(seconds: 2));
+      } catch (_) { /* O controle já pode estar fora da rede. */ }
+    }
+    await server?.close(force: true);
   }
 }
 

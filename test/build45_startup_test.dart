@@ -3,18 +3,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teleprompter_ai/screens/startup_splash_page.dart';
 
 void main() {
-  testWidgets('Abertura só libera a opção de avançar com o roteiro carregado', (tester) async {
-    var skipped = false;
-    Widget cover(VoidCallback? skip) => MaterialApp(
-      home: StartupCover(status: 'Preparando reconhecimento de voz…', skip: skip),
-    );
-    await tester.pumpWidget(cover(null));
+  testWidgets('Abertura exibe só a logo e a barra animada, sem textos ou botões', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: StartupCover()));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(const ValueKey('startup-logo')), findsOneWidget);
-    expect(find.text('Microfone desligado'), findsOneWidget);
+    final bar = tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator));
+    expect(bar.value, isNull);
+    expect(find.byType(Text), findsNothing);
     expect(find.byType(TextButton), findsNothing);
-    await tester.pumpWidget(cover(() => skipped = true));
-    await tester.tap(find.text('Continuar enquanto prepara'));
-    expect(skipped, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

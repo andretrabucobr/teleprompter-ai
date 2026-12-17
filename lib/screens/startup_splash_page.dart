@@ -6,15 +6,13 @@ class StartupSplashPage extends StatelessWidget {
   const StartupSplashPage({super.key});
 
   @override
-  Widget build(BuildContext context) => TeleprompterPage(
-    startupBuilder: (status, skip) => StartupCover(status: status, skip: skip),
+  Widget build(BuildContext context) => const TeleprompterPage(
+    startupCover: StartupCover(),
   );
 }
 
 class StartupCover extends StatelessWidget {
-  const StartupCover({super.key, required this.status, required this.skip});
-  final String status;
-  final VoidCallback? skip;
+  const StartupCover({super.key});
 
   @override
   Widget build(BuildContext context) => Material(
@@ -30,14 +28,8 @@ class StartupCover extends StatelessWidget {
               fit: BoxFit.contain, semanticLabel: 'Logotipo Oitosete FlowText'),
             const SizedBox(height: 22),
             const SizedBox(width: 220, child: LinearProgressIndicator(
+              semanticsLabel: 'Carregando',
               color: AppColors.brand, backgroundColor: Color(0xFF30332B))),
-            const SizedBox(height: 18),
-            Semantics(liveRegion: true, child: Text(status, textAlign: TextAlign.center)),
-            const SizedBox(height: 6),
-            const Text('Microfone desligado', style: TextStyle(color: Colors.white70)),
-            const SizedBox(height: 12),
-            if (skip != null)
-              TextButton(onPressed: skip, child: const Text('Continuar enquanto prepara')),
           ]),
         ),
       ),

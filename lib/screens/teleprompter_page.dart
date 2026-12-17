@@ -36,8 +36,8 @@ enum PrompterMode { external, camera }
 enum ScrollMode { speed, voice }
 
 class TeleprompterPage extends StatefulWidget {
-  const TeleprompterPage({super.key, this.startupBuilder});
-  final Widget Function(String status, VoidCallback? skip)? startupBuilder;
+  const TeleprompterPage({super.key, this.startupCover});
+  final Widget? startupCover;
 
   @override
   State<TeleprompterPage> createState() => _TeleprompterPageState();
@@ -298,7 +298,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
     _voiceMotionTicker = createTicker(_stepVoiceMotion);
     WidgetsBinding.instance.addObserver(this);
     _script.addListener(_scriptChanged);
-    _opening = widget.startupBuilder != null;
+    _opening = widget.startupCover != null;
     _load();
   }
 
@@ -2013,10 +2013,7 @@ class _TeleprompterPageState extends State<TeleprompterPage>
   Widget build(BuildContext context) => Stack(fit: StackFit.expand, children: [
     ExcludeFocus(excluding: _opening, child: ExcludeSemantics(
       excluding: _opening, child: IgnorePointer(ignoring: _opening, child: _studio()))),
-    if (_opening) widget.startupBuilder!(
-      !_scriptLoaded ? 'Abrindo roteiro…' : 'Preparando reconhecimento de voz…',
-      _scriptLoaded ? _finishOpening : null,
-    ),
+    if (_opening) widget.startupCover!,
   ]);
 
   Widget _studio() => PopScope(
